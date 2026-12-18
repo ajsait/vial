@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""`gh` on PATH for the repository tests and the evaluations: the simulated host in tests/fake_host/fake_gh.py (state in $FAKE_GH_STATE)."""
+import os
+import runpy
+import sys
+
+sys.argv[0] = "gh"
+runpy.run_path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fake_gh.py"), run_name="__main__")

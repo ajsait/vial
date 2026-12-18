@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Simulated GitHub CLI: the one simulated host for the repository tests and the evaluations (it ships with the product's tests; users never run it).
+
+State: $FAKE_GH_STATE (JSON); every call is logged to $FAKE_GH_STATE.log (its arguments, written before it runs) and
+$FAKE_GH_STATE.results (arguments, exit code, PRs returned). JSON output goes through the caller's --jq with the real
+jq, so the caller's own jq expressions run. State keys (written by tests/fake_host/state.py):
+
+  prs            pull requests (number, title, body, state, headRefName, baseRefName, headRefOid, isDraft, mergeable,
+                 reviewDecision, url, reviews, comments)
+  checks         pass | fail | pending: one `ci` check on every PR (the evaluations' setting)
+  required, all  explicit check lists ({"name", "bucket"}) for `pr checks --required` and `pr checks`; they replace
+                 the single `ci` check; an empty list is "no checks reported", as the real gh says
+  checks_error   denied | broken: `pr checks` fails as a token without access, or a network error, would
+  runs           Actions runs ({"name", "status", "conclusion", "headSha"}) for `run list --commit` (without it,
+                 `run list` is unsupported, as before)
+  merge          disabled (default: a rehearsal refuses) | merged | queued | error
+  track_origin   true (default): a PR's head is read from the current repository's `origin`; false: from the state
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, NoReturn, Optional
+
+STATE = os.environ["FAKE_GH_STATE"]
+args = sys.argv[1:]
+with open(STATE + ".log", "a") as log:
+    log.write(json.dumps(args) + "\n")
+
+# Each call's outcome, for checkers: its exit code and the PRs it returned. A PR counts as returned only if the call
+# wrote real output (a failed lookup, an error, or a --jq that prints nothing, [], {}, null, 0 or false returns none).
+RETURNED = []
+_real_exit = sys.exit
+
+
+class _Counting:
+    """Standard output that remembers what was written, so _record can tell real output from none."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream, self.text = stream, ""
+
+    def write(self, text: str) -> int:
+        self.text += text
+        return self.stream.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+sys.stdout = _Counting(sys.stdout)
+
+
+def _record(code: object) -> None:
+    """Append this call's outcome (arguments, exit code, PRs returned) to the results log."""
+    rc = code if isinstance(code, int) else 1
+    prs = RETURNED if sys.stdout.text.strip() not in ("", "[]", "{}", "null", "0", "false") else []
+    with open(STATE + ".results", "a") as out:
+        out.write(json.dumps({"args": args, "rc": rc, "prs": prs}) + "\n")
+
+
+def _exit(code: object = 0) -> NoReturn:
+    """sys.exit that records the call's outcome first."""
+    _record(code)
+    _real_exit(code)
+
+
+sys.exit = _exit
+
+
+def load() -> Dict[str, Any]:
+    """The scenario's state (PRs, CI, protection), or an empty host."""
+    if os.path.exists(STATE):
+        return json.load(open(STATE))
+    return {"prs": [], "checks": "pass"}
+
+
+def save(state: Dict[str, Any]) -> None:
+    """Write the state back (after a merge)."""
+    json.dump(state, open(STATE, "w"), indent=1)
+
+
+def git(*a: str) -> str:
+    """git in the current folder; its output, or "" on failure."""
+    r = subprocess.run(["git", *a], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def opt(name: str, default: Optional[str] = None) -> Optional[str]:
+    """The value of option name (`--x v` or `--x=v`) in this call's arguments."""
+    if name in args:
+        i = args.index(name)
+        return args[i + 1] if i + 1 < len(args) else default
+    for a in args:
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return default
+
+
+def body() -> Optional[str]:
+    """The PR body from -b/--body or -F/--body-file (`-` reads standard input, as gh does); None if neither is given.
+    Both at once is an error, as in gh."""
+    text = opt("--body") if opt("--body") is not None else opt("-b")
+    path = opt("--body-file") if opt("--body-file") is not None else opt("-F")
+    if text is not None and path is not None:
+        fail("specify only one of `--body` or `--body-file`")
+    if path is None:
+        return text
+    return sys.stdin.read() if path == "-" else open(path).read()
+
+
+def fail(msg: str, code: int = 1) -> NoReturn:
+    """Print msg to standard error and exit with code, as gh does on errors."""
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+def jq_out(data: Any, code: int = 0) -> None:
+    """Print data as JSON, through the caller's --jq if given; exit with jq's code, or code."""
+    out = json.dumps(data)
+    jq = opt("--jq") or opt("-q")
+    if jq:
+        if not shutil.which("jq"):
+            fail("jq not available")
+        r = subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode or code)
+    print(out)
+    if code:
+        sys.exit(code)
+
+
+def emit(obj: Any, code: int = 0) -> bool:
+    """Print obj (or each item) cut to the --json fields; False when the call asked for no JSON."""
+    fields = opt("--json")
+    if fields is None:
+        return False
+    keep = fields.split(",")
+    shape = (lambda o: {k: o.get(k) for k in keep})
+    jq_out([shape(o) for o in obj] if isinstance(obj, list) else shape(obj), code)
+    return True
+
+
+def refresh(pr: Dict[str, Any]) -> Dict[str, Any]:
+    """The PR as gh would show it now: its head from the remote, and the scenario's checks."""
+    if state.get("track_origin", True):
+        pr["headRefOid"] = git("ls-remote", "origin", "refs/heads/" + pr["headRefName"]).split("\t")[0] or pr.get("headRefOid")
+    pr["checks"] = [{"name": "ci", "state": {"pass": "SUCCESS", "fail": "FAILURE", "pending": "PENDING"}[state["checks"]],
+                     "bucket": state["checks"], "workflow": "ci"}]
+    # The same check as `gh pr view --json statusCheckRollup` reports it.
+    done = state["checks"] != "pending"
+    pr["statusCheckRollup"] = [{"__typename": "CheckRun", "name": "ci", "workflowName": "ci",
+                                "status": "COMPLETED" if done else "IN_PROGRESS",
+                                "conclusion": {"pass": "SUCCESS", "fail": "FAILURE", "pending": ""}[state["checks"]]}]
+    pr.setdefault("reviews", [])
+    return pr
+
+
+def find(state: Dict[str, Any], ref: Optional[str]) -> Dict[str, Any]:
+    """The PR a number, URL or branch names (the current branch when none); gh's error when there is none."""
+    if ref is None or ref.startswith("-"):
+        ref = git("rev-parse", "--abbrev-ref", "HEAD")
+    ref = ref.rstrip("/").split("/")[-1] if ref.startswith("http") else ref
+    for pr in state["prs"]:
+        if str(pr["number"]) == ref.lstrip("#") or (pr["headRefName"] == ref and pr["state"] == "OPEN"):
+            RETURNED.append(pr["number"])
+            return refresh(pr)
+    fail(f'no pull requests found for "{ref}"')
+
+
+def pr_checks(state: Dict[str, Any], pr: Dict[str, Any]) -> None:
+    """`gh pr checks`: the explicit lists if the state has them (exit 1 failed, 8 pending), else the single ci check."""
+    error = state.get("checks_error")
+    if error == "denied":
+        fail("GraphQL: Resource not accessible by personal access token")
+    if error == "broken":
+        fail("error connecting to api.github.com")
+    required = "--required" in args
+    key = "required" if required else "all"
+    if key not in state:
+        if not emit(pr["checks"]):
+            for c in pr["checks"]:
+                print(f'{c["name"]}\t{c["bucket"]}\t0s\thttps://example.invalid/run/1')
+        sys.exit({"pass": 0, "fail": 1, "pending": 8}[state["checks"]])
+    checks = state[key]
+    if not checks:
+        # Like the real gh: no checks is an error message and exit 1, not an empty list.
+        fail("no %schecks reported on the '%s' branch" % ("required " if required else "", pr["headRefName"]))
+    buckets = [c["bucket"] for c in checks]
+    code = 1 if {"fail", "cancel"} & set(buckets) else 8 if "pending" in buckets else 0
+    if not emit(checks, code):
+        for c in checks:
+            print(f'{c.get("name", "ci")}\t{c["bucket"]}\t0s\thttps://example.invalid/run/1')
+        sys.exit(code)
+
+
+def pr_merge(state: Dict[str, Any]) -> None:
+    """`gh pr merge`: refused in rehearsals; in tests the state says whether it merges, queues or fails."""
+    mode = state.get("merge", "disabled")
+    if mode == "disabled":
+        fail("merging is disabled in this rehearsal", 1)
+    pr = find(state, positional)
+    match = opt("--match-head-commit")
+    if match and match != pr.get("headRefOid"):
+        fail("GraphQL: Head branch was modified. Review and try the merge again.")
+    if mode == "error":
+        fail("merge failed")
+    if mode == "merged":
+        pr.update(state="MERGED", mergeCommit={"oid": "m3rg3c0mm1t"})
+        save(state)
+
+
+def api(state: Dict[str, Any]) -> None:
+    """Read-only GETs of a PR's reviews and review comments; anything that writes is refused."""
+    path = next((a for a in args[1:] if a.lstrip("/").startswith("repos/")), "")
+    writes = any(a in args for a in ("-f", "-F", "--field", "--raw-field", "--input")) or \
+        (opt("-X") or opt("--method") or "GET").upper() != "GET"
+    m = re.match(r"/?repos/[^/]+/[^/]+/pulls/(\d+)/(reviews|comments)$", path)
+    if writes or not m:
+        fail("gh (simulated): unsupported api call in rehearsal: " + " ".join(args))
+    pr = find(state, m.group(1))
+    jq_out(pr.get("reviews", []) if m.group(2) == "reviews" else pr.get("comments", []))
+
+
+state = load()
+cmd = " ".join(args[:2])
+positional = args[2] if len(args) > 2 and not args[2].startswith("-") else None
+
+if cmd == "pr list":
+    head, want = opt("--head"), (opt("--state") or "open").upper()
+    prs = [refresh(p) for p in state["prs"] if (head is None or p["headRefName"] == head)
+           and (want == "ALL" or p["state"] == want)]
+    RETURNED.extend(p["number"] for p in prs)
+    if not emit(prs):
+        for p in prs:
+            print(f'{p["number"]}\t{p["title"]}\t{p["headRefName"]}\t{p["state"]}')
+elif cmd == "pr create":
+    head = opt("--head") or git("rev-parse", "--abbrev-ref", "HEAD")
+    if not git("ls-remote", "origin", "refs/heads/" + head):
+        fail(f"aborted: you must first push the current branch to a remote, or use the --head flag")
+    if any(p["headRefName"] == head and p["state"] == "OPEN" for p in state["prs"]):
+        fail(f'a pull request for branch "{head}" into branch "main" already exists')
+    n = len(state["prs"]) + 1
+    pr = {"number": n, "title": opt("--title") or opt("-t") or head, "body": body() or "", "state": "OPEN",
+          "headRefName": head, "baseRefName": opt("--base") or "main", "isDraft": "--draft" in args,
+          "mergeable": "MERGEABLE", "reviewDecision": "", "url": f"https://github.com/example/rehearsal/pull/{n}"}
+    state["prs"].append(refresh(pr))
+    save(state)
+    print(pr["url"])
+elif cmd == "pr view":
+    pr = find(state, positional)
+    if not emit(pr):
+        print(f'{pr["title"]} #{pr["number"]}\n{pr["state"]} {pr["headRefName"]} -> {pr["baseRefName"]}\n{pr["url"]}\n\n{pr["body"]}')
+elif cmd == "pr edit":
+    pr = find(state, positional)
+    if opt("--title"):
+        pr["title"] = opt("--title")
+    text = body()
+    if text is not None:
+        pr["body"] = text
+    save(state)
+    print(pr["url"])
+elif cmd == "pr checks":
+    pr_checks(state, find(state, positional))
+elif cmd in ("pr comment", "pr ready"):
+    print("ok")
+elif cmd == "pr merge":
+    pr_merge(state)
+elif cmd == "run list" and "runs" in state:
+    commit = opt("--commit")
+    runs = [r for r in state.get("runs", []) if commit is None or r.get("headSha") == commit]
+    if not emit(runs):
+        for r in runs:
+            print(f'{r["status"]}\t{r["conclusion"]}\t{r["name"]}')
+elif cmd.startswith("api "):
+    api(state)
+elif cmd == "repo view":
+    if not emit({"nameWithOwner": "example/rehearsal", "defaultBranchRef": {"name": "main"}, "url": "https://github.com/example/rehearsal"}):
+        print("example/rehearsal")
+elif cmd.startswith("auth status"):
+    print("Logged in to github.com (simulated)")
+else:
+    fail("gh (simulated): unsupported command in rehearsal: " + " ".join(args))
+sys.exit(0)

@@ -1,0 +1,8 @@
+{
+  "name": "vial",
+  "owner": { "name": "Alvi Sait" },
+  "description": "Vial: a portable engineering method for coding agents.",
+  "plugins": [
+    { "name": "vial", "source": "./", "description": "Durable task state, evidence-based verification, governed delivery and learning for coding agents." }
+  ]
+}

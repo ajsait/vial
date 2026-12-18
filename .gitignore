@@ -1,0 +1,9 @@
+# Local clutter that must never be committed. Evaluation runs live outside the repository
+# (VIAL_EVAL_ROOT), and held-out checkers in a separate private folder.
+.DS_Store
+__pycache__/
+*.pyc
+*.swp
+*~
+.env
+.env.*

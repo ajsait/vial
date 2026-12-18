@@ -1,0 +1,11 @@
+{
+  "name": "vial",
+  "version": "1.0.0",
+  "description": "Portable engineering method for coding agents: durable task state in a Markdown Agent Vault, evidence-based verification, governed delivery and learning.",
+  "author": { "name": "Alvi Sait" },
+  "homepage": "https://github.com/ajsait/vial",
+  "repository": "https://github.com/ajsait/vial",
+  "license": "MIT",
+  "keywords": ["engineering", "skills", "task-state", "verification", "delivery"],
+  "hooks": "./hooks/claude-hooks.json"
+}

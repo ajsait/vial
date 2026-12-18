@@ -1,0 +1,5 @@
+interface:
+  display_name: "Vial setup"
+  short_description: "Set up Vial on this machine once: Agent Vault, permissions, Codex instructions"
+policy:
+  allow_implicit_invocation: false
