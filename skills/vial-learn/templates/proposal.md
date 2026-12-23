@@ -3,6 +3,8 @@ status: proposed
 target: {{the Vial skill, script or instruction to change}}
 source: {{the evidence: task, correction, failure}}
 date: {{YYYY-MM-DD}}
+created: {{YYYY-MM-DD}}
+updated: {{YYYY-MM-DD}}
 ---
 # {{Proposed change in one line}}
 
@@ -17,3 +19,7 @@ date: {{YYYY-MM-DD}}
 ## How to evaluate
 
 {{A check or comparison that would show the change helps.}}
+
+## Status history
+
+- {{YYYY-MM-DD}} proposed — staged

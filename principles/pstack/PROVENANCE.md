@@ -15,4 +15,4 @@ The `principle-*/SKILL.md` files in this directory are verbatim copies from Curs
   ```
 - Upgrading the pin: update the files, `SHA256SUMS`, the revision above and the one in the commands in the same change, regenerate the list from the new upstream checkout (not from the copies), and run the tests with `VIAL_PSTACK_SKILLS` set so the upstream comparison passes before the change is accepted. Review the upstream diff as for any new dependency.
 
-Vial does not claim affiliation with or endorsement by the upstream authors. The short summaries in `core/ENTRY.md` are Vial's own index, not upstream text.
+Vial does not claim affiliation with or endorsement by the upstream authors. `core/ENTRY.md` points at this folder; it quotes no upstream text.

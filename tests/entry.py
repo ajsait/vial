@@ -21,14 +21,23 @@ def run(t: Section) -> None:
     # 4941 once ticket 44 named the ways round a control, said a route advised against is still a route, and put the
     # owner sentence after any options, never as one (114);
     # 5073 once ticket 49 gave the reason first, what lifting would take and that no request can lift it (132);
+    # 5122 once ADR-0012 named the user's recorded no-CI answer as an exception (49);
     # every other line carries a rule.
-    t.expect(size <= 5073, f"entry is compact ({size} bytes)", f"{size} bytes > 5073", fail_name="entry is compact")
+    t.expect(size <= 5122, f"entry is compact ({size} bytes)", f"{size} bytes > 5122", fail_name="entry is compact")
 
     pstack = os.path.join(t.root, "principles", "pstack")
     vendored = sorted(d[len("principle-"):] for d in os.listdir(pstack) if d.startswith("principle-") and os.path.isdir(os.path.join(pstack, d)))
     text = read(entry)
     t.expect(len(vendored) == 24, "24 principles vendored")
-    t.expect(vendored == sorted(n for n in vendored if n in text), "entry index matches vendored principles")
+    # ENTRY points at the folder: discovery, conditional reading and the premise trigger, not a name list.
+    t.expect("`<Vial home>/principles/pstack/`: list that folder and read a principle's `SKILL.md` when its situation arises" in text
+             and "attack-the-premise" in text and os.path.isdir(os.path.join(pstack, "principle-attack-the-premise")),
+             "entry points at the principles folder")
+    # Registered as skills (ADR-0013): only the user invokes them, so none adds a description to a session's prompt.
+    head = lambda n: read(os.path.join(pstack, f"principle-{n}", "SKILL.md")).split("---", 2)[1].splitlines()  # noqa: E731
+    open_to_model = [n for n in vendored if f"name: principle-{n}" not in head(n) or "disable-model-invocation: true" not in head(n)]
+    t.expect(not open_to_model, "every principle is named for its folder and left to the user to invoke (disable-model-invocation)",
+             ", ".join(open_to_model), fail_name="principles: model invocation")
 
     # Every vendored file is listed in SHA256SUMS (recorded from the pinned upstream) and matches it.
     sums = [ln.split(None, 1) for ln in read(os.path.join(pstack, "SHA256SUMS")).splitlines() if ln.strip()]

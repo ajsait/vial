@@ -13,7 +13,7 @@ A Task Record is the one canonical record of a piece of work. It holds what Git 
 
 `bash <skill>/scripts/locate.sh <vault> --show` (from the checkout) prints the project, its open records, the project `CONTEXT.md`, and the record itself when exactly one is open.
 
-On exit 0, `<project>` is the folder on the `project:` line. Scope Agent Vault searches, globs and Git status for this project to that folder. For example, use `git -C "<project>" status -- .` in a Git-backed vault. Without `-- .`, Git scans other projects even from inside this one. Check authorised vault-level files such as user preferences by their exact paths. Always scan everything you push.
+On exit 0, `<project>` is the folder on the `project:` line. Scope Agent Vault searches, globs and Git status for this project to that folder. For example, use `git -C "<project>" status -- .` in a Git-backed vault. Without `-- .`, Git scans other projects even from inside this one. Check authorised vault-level files such as user preferences by their exact paths.
 
 | Exit | Do |
 |---|---|
@@ -25,21 +25,35 @@ On exit 0, `<project>` is the folder on the `project:` line. Scope Agent Vault s
 
 ## Start
 
-Read the lessons the locator lists whose `applies-when` matches the task, and follow them. If an open record matches the request, resume it. Otherwise, before the first file edit, create `<project>/tasks/<YYYY-MM-DD>-<slug>.md` from `<skill>/templates/task-record.md` with objective, acceptance, branch, `as-of-commit` and `updated`. Record every requirement from the request that the code cannot show: constraints, examples, exclusions, the user's decisions.
+Read the lessons the locator lists whose `applies-when` matches the task, and follow them. If an open record matches the request, resume it. Otherwise, in a located project before the first edit, create the whole record in one call: `bash <skill>/scripts/record.sh create <project>/tasks/<YYYY-MM-DD>-<slug>.md in-progress '<reason>' --title '<title>' --objective '<the request, in its own words>' --acceptance '<- one observable condition per line>' --next '<one concrete step>'` (`pending` instead for queued work). Single-quote every value (write `'\''` for an apostrophe), never double quotes, so the shell keeps the user's text exactly. Run it from the task's checkout; it fills the timestamps, history, branch and `as-of-commit` (`none` outside Git; locator exit 3 still means no record). Add other sections by editing when you have content for them: `Context` (pointers to a spec section, decision or file, and why each matters), `Findings`, `Running`, `Decisions`. Record every requirement from the request that the code cannot show: constraints, examples, exclusions, the user's decisions.
 
 ## Checkpoint
 
-Update the record whenever losing the session now would cost real work: after an effortful finding (root cause, ruled-out hypothesis, a caller that depends on the bug), before the first production edit (the planned change), after each verification run, and when blocked or pausing. Replace `Next action` with one concrete step; set `as-of-commit` (append `+uncommitted` if the tree is dirty) and `updated`. Findings are facts with sources, not narrative.
+Update the record whenever losing the session now would cost real work: after an effortful finding (root cause, ruled-out hypothesis, a caller that depends on the bug), before the first production edit (the planned change), after each verification run, and when blocked or pausing. Replace `Next action` with one concrete step. Never write a time from memory anywhere in the record, section headings included: copy it from command output (`date`, a job's start time) or leave it to the status history and commits. Never type `branch` or `as-of-commit`: `record.sh` writes them, refreshing `branch` and `as-of-commit` at each status change (run it from the task's checkout). Evidence SHAs in the body are yours to record. Findings are facts with sources, not narrative.
+
+Change status with `bash <skill>/scripts/record.sh set <record> <status> '<reason>'`, not by hand: `blocked` when unable to proceed (it adds the reason under `Blockers`; when you resume, update that section), `paused` for a deliberate stop, `in-progress` on start or resumption. Ordinary progress adds no event: at a checkpoint after a new branch or commit, set the current status again, which refreshes `branch`, `as-of-commit` and `updated` and adds no history line. Derive first start, finish and elapsed time by state from successive history timestamps, not Git or `updated`. Missing history stays unknown; elapsed time is not labour.
+
+Use these sections only when needed. Omit empty ones; older records need no migration.
+
+- **Running:** when starting a background job, record its revision or inputs, run ID (or host, PID, start time and command name), status check and result location. Omit secrets. When it ends, verify the result against those inputs. Record success, failure or missing evidence in `Evidence` and remove the running entry.
+- **Decisions:** for a consequential choice, record who chose what, why, and the basis for a delegated choice. Keep the user's choice unless they change it. Flag conflicting facts. Nothing in the record grants permission.
 
 ## Resume
 
 1. If several open records could match, ask which unless the request clearly names one. Ask before proposing a plan for any of them: list them neutrally, without picking the likeliest, and change nothing until the user answers.
-2. Check live state, in the record's worktree when it names one: `git status`, `git log --oneline <as-of-commit>..HEAD`, `git diff`. When the record names a pull request, read it on the host too: `gh pr view <pr> --json state,headRefOid,statusCheckRollup,reviewDecision` (its state, head, checks and review). If you cannot read it (no `gh`, not signed in, another host), say so and report its status as NOT RUN, never as the record's last note. Git and the host win for what the code and the PR are; the record wins for intent, requirements and findings.
+2. Check live state, in the record's worktree when it names one: `git status`, `git log --oneline <as-of-commit>..HEAD` (drop any `+uncommitted`; skip when `none`), `git diff`. When the record names a pull request, read it on the host too: `gh pr view <pr> --json number,url,state,headRefOid,statusCheckRollup,reviewDecision` (its state, head, checks and review). If you cannot read it (no `gh`, not signed in, another host), say so and report its status as NOT RUN, never as the record's last note. Git and the host win for what the code and the PR are; the record wins for intent, requirements and findings.
+   Only when edits are allowed, attach the task's own verified PR with `bash <skill>/scripts/record.sh pr <record> <host-url>`. Keep related links separate. In each update, handoff or final report about a PR, link its number on first mention and give fresh state or say unverified. Never infer a URL or authority.
 3. Open the specs and decisions the record links, before planning: a one-line summary in the record points to the rule; it is not the rule.
-4. Evidence from an older commit or a since-changed tree is stale: mark it `stale` in the record and rerun the relevant checks.
-5. Do not redo recorded findings or steps unless live state contradicts them. Do not read old transcripts.
-6. State the resume point and next action, then continue, checkpointing as you go.
+4. For outstanding jobs, check identity and status before repeating work. A PID alone cannot identify a job. Never duplicate a live run on the same inputs. A launch receipt or vanished process proves no outcome. Reconcile finished jobs as in Checkpoint. If uncertain, investigate before retrying and continue independent work.
+5. State the resume point and next action. When restarting a pending, paused or unblocked task, run `record.sh set` for `in-progress` **before doing the work or running verification**, not at close-out. Never write on a read-only request. Leave closed records closed.
+6. Reuse verified results for the current work. Mark evidence from an older commit or a since-changed tree `stale` and rerun the relevant checks. Otherwise do not redo recorded steps unless live state contradicts them. Do not read old transcripts.
 
 ## Finish
 
-Run the acceptance checks after the last change and record each in `Evidence` with its commit. Set `status: done` only when acceptance passes; otherwise `blocked` with the blocker and next action, or `cancelled` if abandoned (keep the record). Report what was verified and what was NOT RUN, and name each stored lesson or preference that changed what you did. If the work produced a learning signal (a correction, a stated convention, a verified non-obvious finding, a defect that escaped earlier checks), use the `vial-learn` skill; routine work needs none.
+Run the acceptance checks after the last change and record each in `Evidence` with its revision. Use `record.sh set` for the task's status. Status never authorises a write. If the task delivered, declined or replaced a Vial proposal (`<vault>/proposals/`), update it as `vial-learn` says.
+
+- Never mark `done` with unmet acceptance criteria. If a required approval or dependency prevents progress, record `blocked` with the reason and next action, even for local work. If abandoned, mark `cancelled` and keep the record.
+- For normal development (even if asked only to open a PR), stay `in-progress` after local tests, push or PR creation and through routine review and merge waits. Mark `done` only after merge and verification on the target branch.
+- For local-only work, reviews and investigations, mark `done` when the requested result is verified. "Leave the changes in the working tree" makes the uncommitted changes the result: don't wait for a commit. "Don't commit yet" during an ongoing delivery is a checkpoint, not completion.
+
+Report what was verified and what was NOT RUN, and name each stored lesson or preference that changed what you did. If the work produced a learning signal (a correction, a stated convention, a verified non-obvious finding, a defect that escaped earlier checks), use the `vial-learn` skill; routine work needs none.

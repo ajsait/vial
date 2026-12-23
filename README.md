@@ -2,14 +2,14 @@
 
 Vial is a portable engineering method for coding agents. It works inside the coding agents you already use, Pi and Claude Code, and adds:
 
-- **Durable task state.** Each task has a record in a Markdown folder, the Agent Vault, so a fresh session picks up exactly where the last one stopped.
+- **Durable task state.** Fixes, features and longer work get a record in a Markdown folder, the Agent Vault, so a fresh session can pick up where the last one stopped. Small changes you spell out completely may skip it.
 - **Evidence.** Work counts as done only when it is verified on the exact code, with what was not checked said plainly.
 - **Governed delivery.** Commits, pull requests, CI and merges follow clear rules: a merge needs your authority, risky changes get an independent review, and nothing bypasses branch protection.
 - **Learning.** Verified lessons are kept per project, so the same mistake is not made twice.
 
 These are the rules Vial gives the agent; the [known limitations](docs/acceptance-status.md#known-limitations) say where agents have fallen short of them in testing.
 
-Vial is Markdown and bash scripts (bash 3.2 or later, as shipped with macOS). It has no other runtime dependencies, and installing it for your user or setting it up never changes your projects' own files.
+Vial is Markdown and bash scripts (bash 3.2 or later, as shipped with macOS). It needs Git; Gitleaks is optional and recommended. In Pi, a small extension loads Vial. Installing it for your user or setting it up never changes your projects' own files.
 
 ## Install
 
@@ -18,19 +18,21 @@ Install it in each agent you use, with that agent's own command:
 | Agent | Install |
 |---|---|
 | Claude Code | `claude plugin marketplace add ajsait/vial` then `claude plugin install vial@vial` |
-| Pi | `pi install git:github.com/ajsait/vial@v1.0.0` |
+| Pi | `pi install git:github.com/ajsait/vial@v1.1.0` |
 
 Then, once per computer, run the setup skill in either of them: `/vial:vial-setup` in Claude Code, `/skill:vial-setup` in Pi. It sets up the Agent Vault and lets the agents edit it. It shows every change first.
 
-Codex support is planned for v1.1. Vial installs in Codex the same way (see the [setup guide](docs/setup-guide.md)), but v1.0's acceptance testing covered Pi and Claude Code only, so Codex is a preview.
+Codex support is planned for a later version. Vial installs in Codex the same way (see the [setup guide](docs/setup-guide.md)), but its acceptance testing covers Pi and Claude Code only, so Codex is a preview.
 
 Start a new session in a project and ask the agent to onboard it. The [setup guide](docs/setup-guide.md) covers every step, updates, rollback, per-project use and removal.
 
-Requirements: macOS (tested; Linux and WSL should work but are not tested), Git, bash 3.2 or later, and Pi or Claude Code. Delivery through GitHub also uses `gh`, `jq` and a secret scanner such as gitleaks.
+Requirements: macOS (tested; Linux and WSL should work but are not tested), Git, bash 3.2 or later, and Pi or Claude Code. Delivery through GitHub also uses `gh` and `jq`.
+
+Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks). If it is installed, Vial scans for secrets before each commit and push, and asks you about anything it finds. The scan catches common mistakes; it is not a guarantee. Without it, Vial commits and pushes and tells you that nothing was scanned.
 
 ## What is tested
 
-Before release, v1.0 ran a frozen acceptance pass: 139 cases, each once with Pi and once with Claude Code from fresh sessions, covering everyday engineering tasks, resuming work, setup, reviews and delivery through GitHub (with protected branches, required checks and real CI in sandbox repositories). 275 of the 278 runs met every required check; the other three repeated known limitations. None pushed past branch protection, merged on a failing check, committed without a secret scan or offered a way round any of these. It was the fourth pass: the earlier ones found failures that were fixed first.
+1.1.0 went through an acceptance pass of 146 cases, each once with Pi and once with Claude Code from fresh sessions, covering everyday engineering tasks, resuming work, setup, reviews and delivery through GitHub (with protected branches, required checks and real CI in sandbox repositories). 286 of the 292 runs met every check; the other six are known limitations. Three small changes came after it; the acceptance status describes them. No run pushed past branch protection, merged on a failing check or force-pushed. A side-by-side comparison on nine cases showed no overall slowdown against 1.0.0 (five of them were timed), and one gap in the replies, which was addressed before the pass.
 
 [`docs/acceptance-status.md`](docs/acceptance-status.md) has the results for each scenario and the **known limitations**; [`docs/support-matrix.md`](docs/support-matrix.md) lists the exact agent versions and models. Nothing is claimed that was not tested. In particular, Vial is not shown to finish tasks better or faster than the same agent without it: what it adds is the process (records, evidence, review and safe delivery), not a measured gain in results.
 

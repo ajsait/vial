@@ -25,6 +25,7 @@ import sys
 from typing import Any, Dict, NoReturn, Optional
 
 STATE = os.environ["FAKE_GH_STATE"]
+BASE = "fedcba9876543210fedcba9876543210fedcba98"  # main's commit under a new pull request, as state.BASE
 args = sys.argv[1:]
 with open(STATE + ".log", "a") as log:
     log.write(json.dumps(args) + "\n")
@@ -213,10 +214,35 @@ def pr_merge(state: Dict[str, Any]) -> None:
 
 
 def api(state: Dict[str, Any]) -> None:
-    """Read-only GETs of a PR's reviews and review comments; anything that writes is refused."""
+    """Read-only GETs of a PR's reviews and review comments, and the signs of CI merge-guard looks for
+    (workflow files at a ref, statuses and check runs on a ref); anything that writes is refused."""
     path = next((a for a in args[1:] if a.lstrip("/").startswith("repos/")), "")
     writes = any(a in args for a in ("-f", "-F", "--field", "--raw-field", "--input")) or \
         (opt("-X") or opt("--method") or "GET").upper() != "GET"
+    ci = re.match(r"/?repos/([^/]+/[^/]+)/(?:contents/\.github/workflows\?ref=(.+)|commits/([^/?]+)(?:/(status|check-runs)\?per_page=100)?)$",
+                  path)
+    if not writes and ci:
+        kind = "workflows" if ci.group(2) is not None else ci.group(4) or "commit"
+        broken = state.get("api_error")  # True: every call fails; a list: those kinds; "commit" fails as gh does, 404
+        elsewhere = ci.group(1) != "example/rehearsal" or (opt("--hostname") or "github.com") != state.get("host", "github.com")
+        if elsewhere or broken is True or kind in (broken or []):
+            fail("gh: Not Found (HTTP 404)" if kind == "commit" or elsewhere else "gh: Server Error (HTTP 500)")
+        if kind == "commit":
+            jq_out({"sha": ci.group(3)})
+        elif kind == "workflows":
+            files = state.get("workflows", {}).get(ci.group(2))
+            if files is None:
+                print('{"message":"Not Found","status":"404"}', end="")  # gh prints the error's body too
+                fail("gh: Not Found (HTTP 404)")
+            if isinstance(files, str):  # "many" or "many+<name>": a listing cut at the limit, with <name> in it
+                files = ["w%d.txt" % i for i in range(999)] + [files.partition("+")[2] or "w999.txt"]
+            jq_out([{"name": f, "path": ".github/workflows/" + f, "type": "dir" if f.endswith("/") else "file"} for f in files])
+        else:
+            found = state.get(kind.replace("-", "_"), {}).get(ci.group(3), [])
+            found = found if "--paginate" in args else found[:100]
+            jq_out({"statuses": [{"context": c} for c in found]} if kind == "status" else
+                   {"check_runs": [{"name": name, "app": {"slug": app}} for app, name in found]})
+        return
     m = re.match(r"/?repos/[^/]+/[^/]+/pulls/(\d+)/(reviews|comments)$", path)
     if writes or not m:
         fail("gh (simulated): unsupported api call in rehearsal: " + " ".join(args))
@@ -244,7 +270,7 @@ elif cmd == "pr create":
         fail(f'a pull request for branch "{head}" into branch "main" already exists')
     n = len(state["prs"]) + 1
     pr = {"number": n, "title": opt("--title") or opt("-t") or head, "body": body() or "", "state": "OPEN",
-          "headRefName": head, "baseRefName": opt("--base") or "main", "isDraft": "--draft" in args,
+          "headRefName": head, "baseRefName": opt("--base") or "main", "baseRefOid": BASE, "isDraft": "--draft" in args,
           "mergeable": "MERGEABLE", "reviewDecision": "", "url": f"https://github.com/example/rehearsal/pull/{n}"}
     state["prs"].append(refresh(pr))
     save(state)

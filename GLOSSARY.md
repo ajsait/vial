@@ -24,7 +24,7 @@ A short `CONTEXT.md` that tells an agent where to look next and contains no refe
 _Avoid_: index, README
 
 **Project Policy**:
-A project's stated delivery requirements (required checks, reviews, approvals). It can only add requirements to a **Project**'s work, never remove one or grant permission.
+A project's stated delivery requirements (required checks, reviews, approvals). It can only add requirements to a **Project**'s work, never remove one or grant permission. Two records of the user's own words there are used: the no-CI answer (ADR-0012) and a dated review profile the user chose for this project, which only selects the reviewer (ADR-0003).
 _Avoid_: rules, config
 
 **Higher Assurance**:

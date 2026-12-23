@@ -14,14 +14,6 @@ updated: {{YYYY-MM-DD HH:MM}}
 
 - {{Observable condition that means done.}}
 
-## Context
-
-- {{Pointer to a spec section, decision or file, with why it matters.}}
-
-## Findings
-
-- {{Verified facts and ruled-out hypotheses that Git cannot show.}}
-
 ## Evidence
 
 | Check | Result | Commit |

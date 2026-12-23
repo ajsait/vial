@@ -1,9 +1,9 @@
 {
   "name": "vial",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Portable engineering method for coding agents: durable task state in a Markdown Agent Vault, evidence-based verification, governed delivery and learning.",
   "license": "MIT",
   "keywords": ["pi-package"],
-  "pi": { "skills": ["./skills"], "extensions": ["./pi/vial.ts"] }
+  "pi": { "skills": ["./skills", "./principles/pstack"], "extensions": ["./pi/vial.ts", "./pi/command-check.ts"] }
 }

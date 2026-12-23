@@ -3,7 +3,7 @@ import os
 import shutil
 import stat
 
-from .harness import Section, has, read, write
+from .harness import Section, has, read, snap, write
 from .onboard import LOCATE, ONBOARD
 
 
@@ -12,6 +12,8 @@ def run(t: Section) -> None:
     lv2 = t.path("life-vault")
     os.makedirs(lv2)
     app = t.init(t.path("life", "app"), "init")
+    write(f"{app}/AGENTS.md", "Run make test.\n")
+    original = snap(app)
     t.bash(onb, lv2, "--id", "app", app)
     write(f"{lv2}/app/tasks/note.md", "kept\n")
     rc1 = t.bash(onb, lv2, "--offboard", "app").rc
@@ -30,6 +32,7 @@ def run(t: Section) -> None:
              and t.bash(loc, lv2, moved).rc == 0 and os.path.isfile(f"{lv2}/app/tasks/note.md"),
              "onboard: a moved repository is hinted, named, and rebound to its project with its knowledge",
              f"rc={lo.rc}/{on.rc}/{rc3} {lo.out} {on.out}", fail_name="onboard: rebind")
+    t.expect(snap(moved) == original, "onboard: reactivation and rebind preserve the checkout without adding a Claude file")
     clone = t.path("life", "app-clone")
     t.run(["git", "clone", "-q", moved, clone])
     rc = t.bash(onb, lv2, "--rebind", "app", clone).rc

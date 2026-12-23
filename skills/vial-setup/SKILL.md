@@ -18,7 +18,7 @@ The script `bash <skill>/scripts/setup.sh` only reads: it reports what is set up
    - **Where the Agent Vault lives**: the recorded location, else `~/Documents/AgentVault`. An existing Agent Vault is adopted, never overwritten.
    - **Make it a Git repository?** Recommended yes (a history of every note, and easy backup).
    - **Should agents commit Agent Vault changes automatically?** Recommended no. Ask only if Git is yes.
-   - **Should agents push those commits automatically?** Recommended no. Ask only if automatic commits are yes, the Agent Vault has its own remote and a secret scanner is installed (pushes happen only after a passing scan, never forced; a failed push never blocks work).
+   - **Should agents push those commits automatically?** Recommended no. Ask only if automatic commits are yes, the Agent Vault's only remote is its private backup, called `origin` (pushes are never forced, and a failed push never blocks work; if Gitleaks is installed, it scans them first).
 3. Run `setup.sh plan` with a flag for each answer the user gave (`--vault <path> --git yes|no --autocommit yes|no --autopush yes|no --codex yes|no --claude yes|no`). Leave out the flag for any question you did not ask: the script works out the right value (for example, turning Git off also turns automatic commits off). Show the user the settings line, the notes and the numbered steps. Exit 2 means it refused: show the reasons and stop.
 4. On the user's yes, do the steps in order:
    - Run each "Keep a copy first" command on its own, and edit that file only after you have seen it print `copy ok`.

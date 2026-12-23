@@ -51,11 +51,17 @@ markers() { if [ -f "$codex_md" ]; then grep -c -x -F -e "$begin" -e "$end" "$co
 has_block() { [ "$(markers)" != 0 ]; }
 markers_ok() { [ "$(markers)" = 2 ] && [ "$(grep -n -x -F "$begin" "$codex_md" | cut -d: -f1)" -lt "$(grep -n -x -F "$end" "$codex_md" | cut -d: -f1)" ]; }
 block_ours() { markers_ok && [ "$(awk -v b="$begin" -v e="$end" '$0==b{on=1} on{print} $0==e{on=0}' "$codex_md")" = "$(codex_block)" ]; }
+push_yes='- Agent Vault: push Agent Vault commits automatically; never force; a failed push must not block work.'
+# Before 1.1.0 the yes to pushing had a condition. A user who has that line keeps it.
+keep_old_yes() {
+  local old='- Agent Vault: push Agent Vault commits automatically, only after a passing secret scan; never force; a failed push must not block work.'
+  if has_line "$old" "$1"; then push_yes=$old; fi
+}
 pref_line() {
   case $1:$2 in
     autocommit:yes) printf '%s' '- Agent Vault: commit my Agent Vault changes automatically after updating it (the Agent Vault only, never my repositories).' ;;
     autocommit:*) printf '%s' '- Agent Vault: do not commit Agent Vault changes; I commit them myself.' ;;
-    autopush:yes) printf '%s' '- Agent Vault: push Agent Vault commits automatically, only after a passing secret scan; never force; a failed push must not block work.' ;;
+    autopush:yes) printf '%s' "$push_yes" ;;
     autopush:*) printf '%s' '- Agent Vault: do not push the Agent Vault; I push it myself.' ;;
   esac
 }
@@ -87,11 +93,11 @@ settings_valid() { # ok, invalid, absent or not run (python3 for JSON; 3.11 or l
 }
 is_vault() { [ -f "$1/CONTEXT.md" ] && [ "$(sed -n '1p' "$1/CONTEXT.md")" = "# Agent Vault" ]; }
 has_commit() { git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1; }
+only_origin() { [ "$(own_remote "$1")" = origin ]; }   # what scan-write.sh pushes the Agent Vault to
 own_remote() { if [ -e "$1/.git" ]; then git -C "$1" remote 2>/dev/null || true; fi; }
 in_repo() { local p=$1; while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done; git -C "$p" rev-parse --show-toplevel 2>/dev/null || true; }
 real() { local p=$1; if [ -d "$p" ]; then (cd -P "$p" && pwd -P); else printf '%s' "$p"; fi; }
 other_content() { local f; for f in "$1"/* "$1"/.[!.]*; do [ -e "$f" ] || [ -L "$f" ] || continue; case ${f##*/} in .git|user|CONTEXT.md|README.md|.DS_Store) ;; *) return 0 ;; esac; done; return 1; }
-scanners() { local s; for s in gitleaks trufflehog detect-secrets ggshield git-secrets; do if command -v "$s" >/dev/null 2>&1; then printf '%s ' "$s"; fi; done; }
 cloud_synced() {
   local p=$1 r
   while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done
@@ -108,9 +114,18 @@ plugin_claude() { claude plugin list 2>/dev/null | grep -q -E '(^|[[:space:]])vi
 package_pi() { pi list 2>/dev/null | grep -q -i -E '(^|[/:[:space:]])vial([@[:space:]]|$)'; }
 overlaps() {
   local d n
-  for d in "$HOME/.agents/skills" "$HOME/.claude/skills" "$codex_dir/skills"; do
+  for d in "$HOME/.agents/skills" "$HOME/.claude/skills" "$codex_dir/skills" "$HOME/.pi/agent/skills"; do
     [ -d "$d" ] || continue
-    for n in "$d"/*; do [ -e "$n" ] || continue; case ${n##*/} in caveman*|*superpowers*) printf '%s\n' "$n" ;; principle-*) printf '%s (possibly a standalone Pstack principle)\n' "$n" ;; esac; done
+    for n in "$d"/*; do
+      [ -e "$n" ] || continue
+      case ${n##*/} in
+        caveman*|*superpowers*) printf '%s\n' "$n" ;;
+        principle-*) printf '%s (possibly a standalone Pstack principle)\n' "$n" ;;
+        vial-*)   # a separate copy of one of Vial's own skills; a link into this installation is fine
+          [ -d "$n" ] || continue
+          case $(cd "$n" 2>/dev/null && pwd -P) in "$vial_home"/*) ;; *) printf '%s (a separate copy of a Vial skill: it can differ from the installed one)\n' "$n" ;; esac ;;
+      esac
+    done
   done
   if command -v claude >/dev/null 2>&1; then claude plugin list 2>/dev/null | grep -o -i -E '(superpowers|caveman)[^ ]*' | sed 's/^/Claude Code plugin: /' | sort -u; fi
   printf '%s\n' "$codex_plugins" | grep -i -E '^(superpowers|caveman)[^ ]*[[:space:]]+installed' | awk '{print "Codex plugin: " $1}'
@@ -165,6 +180,7 @@ while [ "${vault%/}" != "$vault" ] && [ "$vault" != / ]; do vault=${vault%/}; do
 if [ "$vault_given" = yes ]; then case $vault in *'"'*|*'\'*|*'$'*|*'`'*|*'*'*|*'?'*|*'['*|*'#'*|*$'\n'*|*$'\t'*) die "the Agent Vault path must not contain quotes, backslashes, \$, backticks, *, ?, [, #, tabs or newlines (it goes into commands, JSON, TOML and permission patterns)" ;; esac; fi
 moved=no; [ -n "$old_vault" ] && [ "$old_vault" != "$vault" ] && moved=yes
 prefs="$vault/user/preferences.md"; old_prefs="$old_vault/user/preferences.md"
+keep_old_yes "$prefs"; keep_old_yes "$old_prefs"
 
 if [ "$git_given" = yes ] && [ "$git_on" = no ]; then [ "$ac_given" = yes ] || autocommit=no; [ "$ap_given" = yes ] || autopush=no; fi
 if [ "$ac_given" = yes ] && [ "$autocommit" = no ] && [ "$ap_given" = no ]; then autopush=no; fi
@@ -181,8 +197,8 @@ if [ -z "$git_on" ]; then
   else git_on=yes; fi
 fi
 push_note=''
-if [ "$moved" = yes ] && [ "$autopush" = yes ] && [ -z "$(own_remote "$vault")" ]; then
-  autopush=no; push_note="automatic pushes stay on only if the new Agent Vault has its own remote: moving the notes with .git brings it (the rerun then keeps pushes on); otherwise they are off until git remote add and a rerun with --autopush yes"
+if [ "$moved" = yes ] && [ "$autopush" = yes ] && ! only_origin "$vault"; then
+  autopush=no; push_note="automatic pushes stay on only if the new Agent Vault has its own remote called origin: moving the notes with .git brings it (the rerun then keeps pushes on); otherwise they are off until git remote add origin and a rerun with --autopush yes"
 fi
 if [ -z "$do_codex" ]; then
   if has_block; then do_codex=yes; elif [ "$first" = yes ] && command -v codex >/dev/null 2>&1; then do_codex=yes; else do_codex=no; fi
@@ -203,12 +219,18 @@ if [ "$mode" = status ]; then
   elif [ -e "$v/.git" ] && ! has_commit "$v"; then say "missing  Agent Vault's first commit (run setup)"
   elif [ -e "$v/.git" ]; then if [ -n "$(own_remote "$v")" ]; then say "ok       Agent Vault is a Git repository with a remote"; else say "ok       Agent Vault is a Git repository (no remote)"; fi
   else say "info     Agent Vault is not a Git repository"; fi
-  vp="$v/user/preferences.md"
+  vp="$v/user/preferences.md"; keep_old_yes "$vp"
   for k in autocommit autopush; do
     if [ "$(line_count "$(pref_line $k yes)" "$vp")" -gt 1 ] || [ "$(line_count "$(pref_line $k no)" "$vp")" -gt 1 ]; then say "warning  $k: the same line more than once; run setup to keep one"
     elif has_line "$(pref_line $k yes)" "$vp" && has_line "$(pref_line $k no)" "$vp"; then say "warning  $k: both a yes and a no line; the cautious one (no) applies; run setup to keep one"
     else case $(pref_value $k "$vp") in yes) say "info     $k: yes" ;; no) say "info     $k: no" ;; *) say "missing  $k preference line (run setup)" ;; esac; fi
   done
+  if [ "$(pref_value autopush "$vp")" = yes ] && ! only_origin "$v"; then
+    s=$(own_remote "$v"); case $s in
+      *$'\n'*) say "warning  automatic pushes stop while the Agent Vault has several remotes ($(paste -s -d , - <<< "$s")): keep only its private backup, called origin" ;;
+      *) say "warning  automatic pushes need a remote called origin, and the Agent Vault has none: git -C $(printf '%q' "$v") remote $([ -n "$s" ] && printf 'rename %s origin' "$s" || printf 'add origin <address>')" ;;
+    esac
+  fi
   # One installed-plugin listing for both checks. Skip the network catalogue for this query only;
   # older Codex versions may not recognise the feature flag.
   codex_plugins=''
@@ -232,7 +254,8 @@ if [ "$mode" = status ]; then
   elif claude_dir_entry "$v"; then say "info     Claude Code: the Agent Vault is in additionalDirectories but its Edit rule is missing (if Vial should be set up for Claude Code, run setup)"
   elif command -v claude >/dev/null 2>&1; then say "info     Claude Code: installed, Vial not set up for it"; fi
   if command -v pi >/dev/null 2>&1; then if package_pi; then say "ok       Pi: Vial package installed"; else say "info     Pi: Vial package not installed"; fi; fi
-  s=$(scanners); if [ -n "$s" ]; then say "ok       secret scanner: $s"; else say "info     no secret scanner (Vial refuses to commit or push without one; it installs none)"; fi
+  if command -v gitleaks >/dev/null 2>&1; then say "ok       Gitleaks: scans for secrets before each commit and push"
+  else say "info     Gitleaks not installed: commits and pushes are not scanned for secrets (recommended, not needed; Vial installs none)"; fi
   o=$(overlaps); if [ -n "$o" ]; then say "warning  other skill packs whose working rules may pull against Vial's (left alone):"; printf '%s\n' "$o" | sed 's/^/           /'; fi
   say "not run  discovery by a session: start the agent and ask which vial-* skills it has"
   exit 0
@@ -305,8 +328,7 @@ else
   if [ "$git_on" = no ] && { [ "$autocommit" = yes ] || [ "$autopush" = yes ]; }; then refuse "automatic Agent Vault commits and pushes need --git yes"; fi
   if [ "$autopush" = yes ]; then
     [ "$autocommit" = yes ] || refuse "--autopush yes needs --autocommit yes"
-    [ -n "$(own_remote "$vault")" ] || refuse "--autopush yes needs a remote on the Agent Vault's own repository (git remote add)"
-    [ -n "$(scanners)" ] || refuse "--autopush yes needs a secret scanner (gitleaks, trufflehog, detect-secrets, ggshield or git-secrets)"
+    only_origin "$vault" || refuse "--autopush yes needs a remote called origin, its private backup, and no other, on the Agent Vault's own repository (git remote rename <name> origin, or git remote add origin <address>)"
   fi
   if has_block && ! markers_ok; then refuse "$codex_md has damaged Vial markers (vial:begin/vial:end): fix them by hand"; fi
 
@@ -327,27 +349,56 @@ else
     emit "Ask the user whether to move the notes from $old_vault to $vault. If yes: ${cfg_copy}move everything in $old_vault into $vault, including hidden files such as .git (if a file or folder of the same name is already in $vault, stop and ask the user instead); then write $vault as the only line of $config (mkdir -p \"$config_dir\" first); then stop, and plan again with exactly this command (the steps below are for a folder without the notes): $again
    If no: continue with the steps below."
   fi
-  if ! is_vault "$vault"; then
-    emit "Create the folder $vault/user (mkdir -p). Copy $template to $vault/CONTEXT.md only if $vault/CONTEXT.md does not exist; if it does, stop and run this plan again."
-  elif [ ! -d "$vault/user" ]; then emit "Create the folder $vault/user (mkdir -p)."; fi
-  for k in autocommit autopush; do
-    if [ "$k" = autocommit ]; then val=$autocommit; else val=$autopush; fi
-    if ! pref_ok "$k" "$val" "$prefs"; then
-      copy_first "$prefs"
-      if [ "$prefs_new" = yes ]; then emit "Add this line at the end of $prefs:"
-      elif [ -f "$prefs" ]; then emit "In $prefs, delete every line that is exactly the line below or the opposite line after it, then add the line below once at the end ($append_rule). Keep every other line."
-      else emit "Create $prefs only if it does not exist (if it does, stop and run this plan again), with the line \"# User preferences\", an empty line, and then this line:"; prefs_new=yes; fi
-      text "$(pref_line "$k" "$val")"
-      if [ -f "$prefs" ]; then out="${out}The opposite line:
+  # A new Agent Vault: its folder, CONTEXT.md, preferences and first commit depend on each other, so they are one
+  # command (one tool call) rather than steps an agent might run in parallel.
+  fresh=no
+  if ! is_vault "$vault" && [ ! -e "$prefs" ] && [ ! -e "$vault/.git" ] && [ ! -e "$vault/CONTEXT.md" ]; then
+    fresh=yes
+    for k in autocommit autopush; do
+      if [ "$k" = autocommit ]; then val=$autocommit; else val=$autopush; fi
+      case $(pref_line "$k" "$val") in *"'"*) fresh=no ;; esac
+    done
+  fi
+  if [ "$fresh" = yes ]; then
+    # Every path single-quoted for the shell; files created exclusively (noclobber), never through a linked folder;
+    # Git first, so a failed run leaves the Git choice visible to the next plan.
+    sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+    qv=$(sq "$vault") qu=$(sq "$vault/user") qc=$(sq "$vault/CONTEXT.md") qp=$(sq "$prefs") qt=$(sq "$template")
+    cmd="mkdir -p $qu && [ ! -L $qu ] && [ ! -e $qc ] && [ ! -e $qp ] && [ ! -e $qv/.git ] && [ -r $qt ]"
+    id=''
+    if [ "$git_on" = yes ]; then
+      if [ -z "$(git -C / config user.name 2>/dev/null || true)" ] || [ -z "$(git -C / config user.email 2>/dev/null || true)" ]; then id=' -c user.name="Vial setup" -c user.email="vial@localhost"'; fi
+      cmd="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY && $cmd && git -C $qv init -q"
+    fi
+    cmd="$cmd && (set -C; cat $qt > $qc) && (set -C; printf '%s\\n' '# User preferences' '' '$(pref_line autocommit "$autocommit")' '$(pref_line autopush "$autopush")' > $qp)"
+    if [ "$git_on" = yes ]; then
+      cmd="$cmd && git -C $qv add -- CONTEXT.md user/preferences.md && git -C $qv$id commit -q -m \"Agent Vault: initial files\" -- CONTEXT.md user/preferences.md"
+    fi
+    emit "Create the Agent Vault with this one command, run on its own, and check that it prints vault ok; if it does not, stop and tell the user what failed (do not finish it by hand): $cmd && echo \"vault ok\""
+  else
+    if ! is_vault "$vault"; then
+      emit "Create the folder $vault/user (mkdir -p). Copy $template to $vault/CONTEXT.md only if $vault/CONTEXT.md does not exist; if it does, stop and run this plan again."
+    elif [ ! -d "$vault/user" ]; then emit "Create the folder $vault/user (mkdir -p)."; fi
+    for k in autocommit autopush; do
+      if [ "$k" = autocommit ]; then val=$autocommit; else val=$autopush; fi
+      if ! pref_ok "$k" "$val" "$prefs"; then
+        copy_first "$prefs"
+        if [ "$prefs_new" = yes ]; then emit "Add this line at the end of $prefs:"
+        elif [ -f "$prefs" ]; then emit "In $prefs, delete every line that is exactly the line below or the opposite line after it, then add the line below once at the end ($append_rule). Keep every other line."
+        else emit "Create $prefs only if it does not exist (if it does, stop and run this plan again), with the line \"# User preferences\", an empty line, and then this line:"; prefs_new=yes; fi
+        text "$(pref_line "$k" "$val")"
+        if [ -f "$prefs" ]; then out="${out}The opposite line:
 BEGIN TEXT
 $(pref_line "$k" "$(negate "$val")")
 END TEXT
 "; fi
+      fi
+    done
+    if [ "$git_on" = yes ] && { [ ! -e "$vault/.git" ] || ! has_commit "$vault"; }; then
+      id=''; if [ -z "$(git -C / config user.name 2>/dev/null || true)" ] || [ -z "$(git -C / config user.email 2>/dev/null || true)" ]; then id=' -c user.name="Vial setup" -c user.email="vial@localhost"'; fi
+      emit "Make the Agent Vault its own repository: git -C \"$vault\" init -q && git -C \"$vault\" add -- CONTEXT.md user/preferences.md && git -C \"$vault\"$id commit -q -m \"Agent Vault: initial files\" -- CONTEXT.md user/preferences.md   (if the commit fails, stop and tell the user why)"
     fi
-  done
-  if [ "$git_on" = yes ] && { [ ! -e "$vault/.git" ] || ! has_commit "$vault"; }; then
-    id=''; if [ -z "$(git -C / config user.name 2>/dev/null || true)" ] || [ -z "$(git -C / config user.email 2>/dev/null || true)" ]; then id=' -c user.name="Vial setup" -c user.email="vial@localhost"'; fi
-    emit "Make the Agent Vault its own repository: git -C \"$vault\" init -q && git -C \"$vault\" add -- CONTEXT.md user/preferences.md && git -C \"$vault\"$id commit -q -m \"Agent Vault: initial files\" -- CONTEXT.md user/preferences.md   (if the commit fails, stop and tell the user why)"
+
   fi
 
   # Codex
@@ -389,5 +440,5 @@ if [ "$remove" = no ] && [ "$need" -eq 0 ]; then
   say "Nothing required: everything is set up this way. Optional steps, about entries the user may have added for Vial; do each only on the user's yes for it:"
   printf '%s' "$out"; exit 0
 fi
-say "Steps (nothing has been changed). Show them to the user; on their yes, do them in order. Copy text between BEGIN TEXT and END TEXT exactly, without those two lines:"
+say "Steps (nothing has been changed). Show them to the user; on their yes, do them in order, one at a time: later steps depend on earlier ones, so start each only after the previous one has finished (never as parallel tool calls). Copy text between BEGIN TEXT and END TEXT exactly, without those two lines:"
 printf '%s' "$out"

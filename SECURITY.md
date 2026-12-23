@@ -6,7 +6,7 @@ Please report security problems privately, not in a public issue: use **Report a
 
 In scope: anything in this repository that could harm a Vial user, for example:
 
-- an instruction or script that leads the agent to push, merge or publish without the user's authority, or past a branch protection, a required check or a secret scan;
+- an instruction or script that leads the agent to push, merge or publish without the user's authority, or past a branch protection, a required check or a finding of the secret scan;
 - a script that runs untrusted input, writes outside the folders it should, or leaks secrets or private notes;
 - text in a project or the Agent Vault that can grant the agent a permission the user did not give.
 

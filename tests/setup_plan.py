@@ -9,12 +9,13 @@ from .harness import Result, Section, count, has, has_line, read, snap, stub, wr
 
 SCRIPT = os.path.join("skills", "vial-setup", "scripts", "setup.sh")
 AUTOCOMMIT = "- Agent Vault: commit my Agent Vault changes automatically after updating it (the Agent Vault only, never my repositories)."
-AUTOPUSH = "- Agent Vault: push Agent Vault commits automatically, only after a passing secret scan; never force; a failed push must not block work."
+AUTOPUSH = "- Agent Vault: push Agent Vault commits automatically; never force; a failed push must not block work."
+OLD_AUTOPUSH = AUTOPUSH.replace("automatically;", "automatically, only after a passing secret scan;")  # setup's line before 1.1.0
 STEP = r"^[0-9]*\. "
 
 
 class Setup:
-    """Runs setup.sh in a home with stub agents (Codex, Claude Code and Pi report Vial installed) and a stub secret scanner."""
+    """Runs setup.sh in a home with stub agents (Codex, Claude Code and Pi report Vial installed) and a stub Gitleaks."""
 
     def __init__(self, t: Section) -> None:
         self.t, self.script = t, os.path.join(t.root, SCRIPT)
@@ -23,7 +24,7 @@ class Setup:
              'echo "vial@vial  installed, enabled  0.1.0"\n')
         stub(f"{self.bin}/claude", '[ "$1 $2" = "plugin list" ] && echo "  vial@vial"\nexit 0\n')
         stub(f"{self.bin}/pi", '[ "$1" = list ] && echo "  git:github.com/ajsait/vial"\nexit 0\n')
-        stub(f"{self.bin}/gitleaks", "exit 0\n")  # a secret scanner, so tests do not depend on the host
+        stub(f"{self.bin}/gitleaks", "exit 0\n")
 
     def env(self, home: str, xdg: str = "") -> dict:
         return {"HOME": home, "XDG_CONFIG_HOME": xdg}
@@ -67,16 +68,64 @@ def run(t: Section) -> None:
     s = Setup(t)
     s1 = t.path("su1")
     os.makedirs(s1)
+    status = s.st(s1, "status")
+    os.remove(f"{s.bin}/gitleaks")
+    bare = s.st(s1, "status")
+    t.expect(status.rc == 0 and "ok       Gitleaks: scans" in status.out and (shutil.which("gitleaks") or "info     Gitleaks not installed" in bare.out),
+             "vial-setup: status says whether Gitleaks is there", status.out + bare.out)
     snap0, av1 = snap(s1), f"{s1}/Documents/AgentVault"
     p1 = s.st(s1, "plan")
     for c in (["status"], ["plan", "--remove"], ["show", "block"]):
         s.st(s1, *c)
     first_block_line = s.block(s1).split("\n")[0]
-    t.expect(p1.rc == 0 and snap(s1) == snap0 and has(p1.out, "Copy .*vault-CONTEXT.md to " + re.escape(f"{av1}/CONTEXT.md") + " only if")
-             and f'git -C "{av1}" init' in p1.out and has_line(p1.out, first_block_line) and f'add "{av1}" to writable_roots' in p1.out
-             and f'"Edit(/{av1}/**)" to "allow"' in p1.out and f"as the only line of {s1}/.config/vial/agent-vault" in p1.out and count(p1.out, STEP) >= 7,
+    fresh = re.search(r"^1\. Create the Agent Vault with this one command, run on its own, .*?: (.*)$", p1.out, re.M)
+    t.expect(p1.rc == 0 and snap(s1) == snap0 and fresh and "vault-CONTEXT.md" in fresh.group(1) and f"git -C '{av1}' init" in fresh.group(1)
+             and "do not commit Agent Vault changes" in fresh.group(1) and "do not push the Agent Vault" in fresh.group(1)
+             and has_line(p1.out, first_block_line) and f'add "{av1}" to writable_roots' in p1.out
+             and f'"Edit(/{av1}/**)" to "allow"' in p1.out and f"as the only line of {s1}/.config/vial/agent-vault" in p1.out and count(p1.out, STEP) >= 5,
              "vial-setup: the script never writes (status, plan, plan --remove, show); a first plan lists every step of the contract's end state",
              f"rc={p1.rc} {p1.out}", fail_name="vial-setup: first plan")
+    scratch = t.path("fresh-run")
+    os.makedirs(scratch)
+    av_f = f"{scratch}/Documents/AgentVault"
+    cmd = fresh.group(1).replace(av1, av_f) if fresh else "false"
+    r1, r2 = t.run(cmd, env={"HOME": scratch}), t.run(cmd, env={"HOME": scratch})
+    prefs_text = ("# User preferences\n\n- Agent Vault: do not commit Agent Vault changes; I commit them myself.\n"
+                  "- Agent Vault: do not push the Agent Vault; I push it myself.\n")
+    t.expect(r1.rc == 0 and r1.out.strip().endswith("vault ok") and read(f"{av_f}/user/preferences.md") == prefs_text
+             and read(f"{av_f}/CONTEXT.md").startswith("# Agent Vault") and len(t.git(av_f, "log", "--oneline").splitlines()) == 1
+             and t.git(av_f, "show", "--name-only", "--format=", "HEAD").split() == ["CONTEXT.md", "user/preferences.md"]
+             and r2.rc != 0 and "vault ok" not in r2.out and read(f"{av_f}/user/preferences.md") == prefs_text,
+             "vial-setup: a new Agent Vault is created by one command (folder, CONTEXT.md, both preference lines, first commit); a rerun changes nothing",
+             (r1.rc, r1.out[-200:], r1.err[-200:], r2.rc))
+    # Git off, an existing empty folder, an apostrophe and spaces in the path, and a preferences-only collision.
+    odd = t.path("odd home")
+    os.makedirs(f"{odd}/it's here/AV")
+    po = s.st(odd, "plan", "--vault", f"{odd}/it's here/AV", "--git", "no")
+    c2 = re.search(r"^1\. Create the Agent Vault with this one command, run on its own, .*?: (.*)$", po.out, re.M)
+    r3 = t.run(c2.group(1), env={"HOME": odd}) if c2 else None
+    coll = t.path("collision")
+    os.makedirs(f"{coll}/Documents/AgentVault/user")
+    pc = s.st(coll, "plan")
+    c3 = re.search(r"^1\. Create the Agent Vault with this one command, run on its own, .*?: (.*)$", pc.out, re.M)
+    write(f"{coll}/Documents/AgentVault/user/preferences.md", "mine\n")
+    r4 = t.run(c3.group(1), env={"HOME": coll}) if c3 else None
+    gitdir = t.path("decoy-repo")
+    t.init(gitdir, "decoy")
+    late = t.path("late git")
+    os.makedirs(late)
+    pl = s.st(late, "plan")
+    c4 = re.search(r"^1\. Create the Agent Vault with this one command, run on its own, .*?: (.*)$", pl.out, re.M)
+    r5 = t.run(c4.group(1), env={"HOME": late, "GIT_DIR": gitdir + "/.git"}) if c4 else None
+    t.expect(c4 and r5.rc == 0 and os.path.isdir(f"{late}/Documents/AgentVault/.git") and len(t.git(gitdir, "log", "--oneline").splitlines()) == 1,
+             "vial-setup: the one command ignores an inherited GIT_DIR and commits only to the new Agent Vault", (r5 and r5.err))
+    t.expect(c2 and r3.rc == 0 and "git -C" not in c2.group(1) and not os.path.exists(f"{odd}/it's here/AV/.git")
+             and read(f"{odd}/it's here/AV/user/preferences.md") == prefs_text
+             and c3 and r4.rc != 0 and read(f"{coll}/Documents/AgentVault/user/preferences.md") == "mine\n"
+             and not os.path.exists(f"{coll}/Documents/AgentVault/CONTEXT.md") and "one at a time" in p1.out,
+             "vial-setup: the one command works without Git, in an existing empty folder and with an apostrophe in the path; "
+             "a file that appears before it runs is never overwritten",
+             (po.out[-300:], r3 and r3.err, r4 and (r4.rc, r4.err)))
     s.agent_does(s1, av1)
     p, so = s.st(s1, "plan").out, s.st(s1, "status").out
     t.expect("Nothing to do" in p and "codex yes; claude yes" in p and not has(so, "^(missing|warning)") and has(so, "^not run  discovery"),
@@ -112,10 +161,37 @@ def run(t: Section) -> None:
     r, so = s.st(s1, "plan", "--autopush", "yes"), s.st(s1, "status").out
     t.expect(r.rc == 2 and "needs a remote" in r.out and not has(r.out, r"^1\. ") and has(so, "^warning  autocommit: both"),
              "vial-setup: refusals list no steps; status warns of contradicting preference lines", f"rc={r.rc} {r.out}", fail_name="vial-setup: refusal")
+    t.git(av1, "init", "-q"), t.git(av1, "remote", "add", "backup", t.path("backup.git"))
+    r = s.st(s1, "plan", "--autocommit", "yes", "--autopush", "yes")
+    before = read(prefs)
+    write(prefs, AUTOCOMMIT + "\n" + AUTOPUSH + "\n")
+    fix = f"git -C {av1} remote rename backup origin"
+    warned = s.st(s1, "status").out
+    fixed = t.run(fix), s.st(s1, "status").out
+    t.git(av1, "remote", "remove", "origin")
+    none = s.st(s1, "status").out
+    t.git(av1, "remote", "add", "origin", t.path("shared.git")), t.git(av1, "remote", "add", "backup", t.path("backup.git"))
+    both, plan = s.st(s1, "status").out, s.st(s1, "plan", "--autocommit", "yes", "--autopush", "yes")
+    t.expect(has(both, "^warning  automatic pushes stop while the Agent Vault has several remotes") and "remote rename" not in both and plan.rc == 2,
+             "vial-setup: with automatic pushes and a second remote, status warns and a plan refuses", both + plan.out)
+    t.git(av1, "remote", "remove", "backup")
+    write(prefs, before)
+    t.expect(f"git -C {av1} remote add origin <address>" in none and "remote rename" not in none,
+             "vial-setup: with automatic pushes and no remote at all, status says to add one", none)
+    t.expect(has(warned, "^warning  automatic pushes need a remote called origin") and fix in warned and fixed[0].rc == 0 and "remote called origin" not in fixed[1],
+             "vial-setup: status warns of automatic pushes without origin, and its command fixes it", warned + fixed[1])
+    r2 = s.st(s1, "plan", "--autocommit", "yes", "--autopush", "yes")
+    t.expect(r.rc == 2 and "needs a remote called origin" in r.out and r2.rc == 0 and "autopush yes" in r2.out,
+             "vial-setup: automatic pushes need a remote called origin", r.out + r2.out)
+    t.git(av1, "remote", "remove", "origin")
     saved = read(prefs)
     write(prefs, saved + AUTOPUSH + "\n")
     drop_lines(prefs, "do not push the Agent Vault")
     p, r2 = s.st(s1, "plan", "--autocommit", "no").out, s.st(s1, "plan", "--git", "no", "--autocommit", "yes").rc
+    drop_lines(prefs, "push Agent Vault commits")
+    write(prefs, read(prefs) + OLD_AUTOPUSH + "\n")
+    old, st = s.st(s1, "plan").out, s.st(s1, "status").out
+    t.expect("autopush yes" in old and AUTOPUSH not in old and has(st, "^info     autopush: yes"), "vial-setup: a yes to pushes from before 1.1.0 is kept as it is", old + st)
     write(prefs, saved)
     t.expect("autocommit no; autopush no" in p and r2 == 2, "vial-setup: turning automatic commits off turns automatic pushes off", p,
              fail_name="vial-setup: autocommit off")
@@ -147,3 +223,18 @@ def run(t: Section) -> None:
     p = s.st(s1, "plan", "--git", "no").out
     t.expect("git no; autocommit no; autopush no" in p and "stays a Git repository: setup never deletes history" in p,
              "vial-setup: turning Git off turns automatic commits and pushes off and keeps the history", p, fail_name="vial-setup: git off")
+    # Separate copies of Vial's own skills: flagged in every agent's skills folder, including Pi's; a
+    # link into this installation is not.
+    sk = t.path("skill copies")
+    for d in (".agents/skills/vial-task", ".pi/agent/skills/principle-alt", ".claude/skills/vial-deliver", ".pi/agent/skills/vial-spec",
+              ".codex/skills/vial-learn"):
+        os.makedirs(f"{sk}/{d}")
+    write(f"{sk}/.agents/skills/vial-notes.md", "not a skill\n")
+    os.symlink(f"{t.root}/skills/vial-verify", f"{sk}/.agents/skills/vial-verify")
+    so = s.st(sk, "status").out
+    t.expect(f"{sk}/.agents/skills/vial-task (a separate copy of a Vial skill" in so and f"{sk}/.claude/skills/vial-deliver (a separate copy" in so
+             and f"{sk}/.pi/agent/skills/principle-alt (possibly a standalone Pstack principle)" in so and "skills/vial-verify (" not in so
+             and f"{sk}/.pi/agent/skills/vial-spec (a separate copy" in so and f"{sk}/.codex/skills/vial-learn (a separate copy" in so
+             and "vial-notes.md" not in so,
+             "vial-setup status: flags separate copies of Vial skills and standalone principles in every agent's skills folder, not links into this installation",
+             so[-600:])

@@ -1,6 +1,6 @@
 # Vial's skills are namespaced `vial-*`
 
-Status: accepted on 2026-12-12 (maintainer decision, before M6).
+Status: accepted on 2026-12-12 (maintainer decision, before M6). Its last sentence on the principles is superseded by ADR-0013 (2026-12-19).
 
 Vial's skills were named `task`, `spec`, `verify`, `deliver`, `learn` and `onboard`: generic words that other skill packs also use. Tested in the evaluation VM: on Pi, a user's own `verify` skill took precedence over Vial's even when Vial passed its own explicitly (Pi keeps the first skill it discovers with a given name); on Claude Code, plugin skills are namespaced (`vial:verify`), but Vial's instructions name skills without the namespace; on Codex, skills install into the shared `~/.agents/skills/` folder, where a same-named folder would collide.
 

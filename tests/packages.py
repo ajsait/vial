@@ -2,6 +2,7 @@
 extension."""
 import json
 import os
+import shutil
 
 from .harness import Section, read, write
 
@@ -14,7 +15,7 @@ def manifests_agree(root: str) -> bool:
     hk = j(cp["hooks"])
     return (cp["version"] == xp["version"] == pk["version"] == version and cp["name"] == xp["name"] == pk["name"] == "vial"
             and cm["plugins"][0]["name"] == "vial" and xm["plugins"][0]["name"] == "vial" and xp["skills"] == "./skills/"
-            and pk["pi"]["skills"] == ["./skills"] and all(os.path.exists(os.path.join(root, e)) for e in pk["pi"]["extensions"])
+            and pk["pi"]["skills"] == ["./skills", "./principles/pstack"] and cp["skills"] == ["./skills/", "./principles/pstack/"] and all(os.path.exists(os.path.join(root, e)) for e in pk["pi"]["extensions"])
             and "session-start.sh" in json.dumps(hk))
 
 
@@ -24,7 +25,7 @@ def run(t: Section) -> None:
         agree = manifests_agree(root)
     except (OSError, ValueError, KeyError, IndexError) as e:
         agree = f"{type(e).__name__}: {e}"
-    t.expect(agree is True, "packages: Claude Code, Codex and Pi manifests parse, name vial, share VERSION, and point at existing files", agree,
+    t.expect(agree is True, "packages: Claude Code, Codex and Pi manifests parse, name vial, share VERSION, point at existing files, and register the principles for Claude Code and Pi (ADR-0013)", agree,
              fail_name="packages: manifests")
     t.expect(not os.path.exists(f"{root}/hooks/hooks.json"), "packages: no hooks/hooks.json (Codex would read it and ask to trust a hook)",
              fail_name="packages: hooks.json present")
@@ -76,3 +77,9 @@ def run(t: Section) -> None:
     ts = read(f"{root}/pi/vial.ts")
     t.expect("VIAL_AGENT_VAULT" in ts and '"vial", "agent-vault"' in ts and "ENTRY.md" in ts and "before_agent_start" in ts,
              "packages: the Pi extension reads the same vault location and adds ENTRY.md before each run", fail_name="packages: pi extension")
+    if not shutil.which("node") or t.run(["node", "-e", "process.exit(process.features.typescript ? 0 : 1)"]).rc:
+        t.optional_skip("packages: Pi callback recovery", "requires Node with native TypeScript support")
+        return
+    result = t.run(["node", f"{root}/tests/fixtures/pi-recovery.mjs"], cwd=pk,
+                   env={"HOME": f"{pk}/h", "VIAL_AGENT_VAULT": f"{pk}/AV1"}, merge=True)
+    t.expect(result.rc == 0, "packages: Pi callback handles changed installations on repeated prompts", result.out)

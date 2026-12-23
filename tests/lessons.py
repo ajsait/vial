@@ -42,6 +42,36 @@ def run(t: Section) -> None:
     out = t.bash(loc, lv, "--show", proj).out
     t.expect(not has(out, "draft.md|bare.md"), "locator: lists only active lessons (not drafts or unmarked)", fail_name="locator: lists only active lessons")
     t.expect(not has(out, "linked|SECRET-OUTSIDE"), "locator: never follows symlinked lessons", fail_name="locator: never follows symlinks")
+    # Save-time verification must match this file, never a neighbour's metadata.
+    folder = f"{lv}/proj/lessons"
+
+    def check(path):
+        return t.bash(loc, lv, "--check-lesson", path, proj)
+
+    for path, trigger in ((f"{folder}/round.md", "percentage maths"), (f"{lv}/shared/lessons/quote.md", "shell scripts")):
+        result = check(path)
+        t.expect(result.rc == 0 and result.out == f"lesson: {path} | {trigger}",
+                 f"lesson check: confirms only {trigger}", result.err)
+    write(f"{folder}/empty.md", "---\nstatus: active\napplies-when: \t  \n---\n# Missing trigger\n")
+    write(f"{folder}/trigger.md", "---\napplies-when: percentage maths\n---\nstatus: active\n")
+    write(f"{folder}/status.md", "---\nstatus: active\n---\napplies-when: percentage maths\n")
+    for name in ("empty", "trigger", "status", "draft", "old", "linked2", "missing"):
+        result = check(f"{folder}/{name}.md")
+        t.expect(result.rc == 6 and not result.out, f"lesson check: rejects {name} despite valid sibling", result.err)
+    write(f"{lv}/other/lessons/round.md", "---\nstatus: active\napplies-when: anything secret\n---\n")
+    result = check(f"{lv}/other/lessons/round.md")
+    t.expect(result.rc == 6 and not result.out and "anything secret" not in result.err,
+             "lesson check: foreign project cannot supply the match")
+    replacement = f"{folder}/new rule.md"
+    write(replacement, "---\nstatus: active\napplies-when: running tests\n---\n# New command\n")
+    result = check(replacement)
+    t.expect(result.rc == 0 and result.out == f"lesson: {replacement} | running tests" and check(f"{folder}/old.md").rc == 6,
+             "lesson check: replacement discoverable, superseded original still rejected")
+    write(replacement, "---\nstatus: active\napplies-when: integration tests\n---\n# Corrected command\n")
+    result = check(replacement)
+    t.expect(result.rc == 0 and result.out == f"lesson: {replacement} | integration tests",
+             "lesson check: fresh lookup sees corrected trigger")
+    t.expect(t.bash(loc, lv, "--check-lesson").rc == 1, "lesson check: missing target is a usage error")
     os.rename(f"{lv}/user/preferences.md", t.path("prefs.md"))
     os.symlink(t.path("prefs.md"), f"{lv}/user/preferences.md")
     out = t.bash(loc, lv, "--show", proj).out
@@ -52,6 +82,7 @@ def run(t: Section) -> None:
     os.rename(f"{lv}/shared", t.path("real-shared"))
     os.symlink(t.path("fake-shared"), f"{lv}/shared")
     t.expect("inj.md" not in t.bash(loc, lv, proj).out, "locator: symlinked shared folder ignored")
+    t.expect(check(f"{lv}/shared/lessons/inj.md").rc == 6, "lesson check: ignores symlinked shared folder")
     os.remove(f"{lv}/shared")
     os.rename(t.path("real-shared"), f"{lv}/shared")
     t.expect("quote.md" in t.bash(loc, lv, proj).out, "locator: real shared lessons still listed", fail_name="locator: real shared lessons")

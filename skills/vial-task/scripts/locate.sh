@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Resolve the Agent Vault project for a Git checkout and list its open Task Records.
 #
-# Usage: locate.sh <agent-vault> [--show] [checkout-dir]
+# Usage: locate.sh <agent-vault> [--show | --check-lesson <lesson-path>] [checkout-dir]
+# --check-lesson prints only the matching lesson line. Use the exact path the locator lists.
 #
 # Output on success (exit 0):
 #   project: <agent-vault>/<project-id>
 #   scope: never list or search the vault root or other projects' folders ... (a fixed reminder, read before any other vault command)
 #   open: <task-record-path> | status: <status> | branch: <branch> | <title>
 #   lesson: <lesson-path> | <applies-when>      (project and shared lessons with status: active)
+#   proposal: <path> | status: <status> | updated: <date> | <title>   (--show only: open Vial proposals, if any)
 # Symbolic links inside the vault are never followed or read.
 # With --show, also prints the project's CONTEXT.md and policy.md (delivery requirements, if present) and, when exactly one record
 # is open, that record and the specs and decisions it refers to (SPEC-<NNN> and
@@ -26,12 +28,22 @@
 #   4 ambiguous: more than one project declares this checkout
 #   5 unconfirmed: the one project for this path has no recorded first commit, and this is not the checkout the user
 #     confirmed for it; nothing of the project is shown until the user confirms (onboard.sh --confirm-identity <id>)
+#   6 requested lesson not discoverable with a nonblank trigger
 set -u
 unset CDPATH
 
 vault=${1:-}
 show=0
-if [ "${2:-}" = "--show" ]; then show=1; shift; fi
+target=''
+case ${2:-} in
+  --show) show=1; shift ;;
+  --check-lesson)
+    if [ -z "${3:-}" ] || [ "$#" -gt 4 ]; then
+      echo 'usage: locate.sh <agent-vault> --check-lesson <lesson-path> [checkout-dir]' >&2
+      exit 1
+    fi
+    target=$3; shift 2 ;;
+esac
 dir=${2:-$PWD}
 
 while [ "${vault%/}" != "$vault" ] && [ "$vault" != "/" ]; do vault=${vault%/}; done
@@ -140,6 +152,25 @@ if [ -z "$(field "$project/CONTEXT.md" repo-root)" ]; then
   fi
   [ -z "$roots" ] || pending=yes   # the confirmed checkout now has a first commit to record
 fi
+# Check membership in the same listing a fresh session uses. Never open a caller-supplied path.
+lessons() {
+  local lesson trigger
+  for lesson in "$project"/lessons/*.md "$vault"/shared/lessons/*.md; do
+    [ -z "$target" ] || [ "$lesson" = "$target" ] || continue
+    plain "$lesson" || continue
+    [ "$(field "$lesson" status)" = active ] || continue
+    trigger=$(field "$lesson" applies-when)
+    if [ -n "$target" ] && [[ ! $trigger =~ [^[:space:]] ]]; then continue; fi
+    printf 'lesson: %s | %s\n' "$lesson" "$trigger"
+    if [ -n "$target" ]; then return 0; fi
+  done
+  [ -z "$target" ]
+}
+if [ -n "$target" ]; then
+  if lessons; then exit 0; fi
+  echo 'lesson not discoverable: check its path, active status and applies-when' >&2
+  exit 6
+fi
 echo "project: $project"
 echo "scope: never list or search the vault root or other projects' folders unless the user asks; open other vault files only by the exact paths Vial gives"
 if [ -n "$pending" ]; then
@@ -179,12 +210,30 @@ for rec in "$project"/tasks/*.md; do
   open_count=$((open_count + 1))
   open_last=$rec
 done
-for lesson in "$project"/lessons/*.md "$vault"/shared/lessons/*.md; do
-  plain "$lesson" || continue
-  [ "$(field "$lesson" status)" = "active" ] || continue
-  echo "lesson: $lesson | $(field "$lesson" applies-when)"
-done
+lessons
 if [ "$show" -eq 1 ]; then
+  # Open proposals to change Vial itself (proposed, approved, adopted in part, or older free text not yet migrated),
+  # one line each, at most 20 (then a count); nothing when all are closed.
+  shown=0 more=0
+  for prop in "$vault"/proposals/*.md; do
+    plain "$prop" || continue
+    line=$(awk -v path="$prop" '
+      NR == 1 && $0 != "---" { exit }
+      NR > 1 && !fm_done && $0 == "---" { fm_done = 1; next }
+      !fm_done && /^status:/ { s = $0; sub(/^status:[ \t]*/, "", s); sub(/[ \t\r]+$/, "", s) }
+      !fm_done && /^updated:/ { u = $0; sub(/^updated:[ \t]*/, "", u) }
+      fm_done && /^# / { t = substr($0, 3); exit }
+      END {
+        closed = s ~ /^(adopted|declined|superseded)([ (;:]|$)/ && s !~ /^adopted in part/
+        if (!fm_done || (closed && u != "")) exit
+        if (length(t) > 100) t = substr(t, 1, 97) "..."
+        if (length(s) > 60) s = substr(s, 1, 57) "..."
+        printf "proposal: %s | status: %s | updated: %s | %s\n", path, (s != "" ? s : "unknown"), (u != "" ? u : "-"), t
+      }' "$prop")
+    [ -n "$line" ] || continue
+    if [ "$shown" -lt 20 ]; then echo "$line"; shown=$((shown + 1)); else more=$((more + 1)); fi
+  done
+  [ "$more" -eq 0 ] || echo "proposals: $more more open in $vault/proposals"
   if plain "$vault/user/preferences.md"; then
     printf '\nOrdinary choices (formatting, naming): this request > trusted project conventions > these saved preferences > Vial defaults; none of them grants permission, except the saved `Agent Vault:` lines below, which set Agent Vault commits and pushes.\n'
     printf '===== %s\n' "$vault/user/preferences.md"

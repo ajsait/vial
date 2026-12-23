@@ -24,6 +24,12 @@ def run(t: Section) -> None:
     t.expect(r.rc == 0 and has(r.out, f"^project: {vault}/alpha$"), "locator: single match", f"rc={r.rc}")
     t.expect(has(r.out, "open: .*2026-01-01-fix.md \\| status: in-progress \\| branch: feature \\| Fix paging"), "locator: lists open record")
     t.expect(not has(r.out, "2025-12-01-old"), "locator: hides done record")
+    for state in ("pending", "paused", "cancelled"):
+        path = f"{vault}/alpha/tasks/{state}.md"
+        write(path, f"---\nstatus: {state}\n---\n# Test\n")
+        listed = t.bash(loc, vault, repo_a)
+        t.expect(listed.rc == 0 and (path in listed.out) == (state != 'cancelled'), f"locator: visibility of {state}")
+        os.remove(path)
     # v1-sweep ticket 39: the scope is in front of the agent before its next vault command, right after the project.
     t.expect(r.out.split("\n")[1:2] == ["scope: never list or search the vault root or other projects' folders unless the user asks; open other vault files only by the exact paths Vial gives"],
              "locator: prints the project's scope after the project line", r.out[:200], fail_name="locator: scope line")

@@ -12,6 +12,7 @@ description: Choose and run the checks that prove a change works, bind the evide
 1. Always run the project's required checks: the test, lint and type commands named in its instructions. A risk judgement never removes them.
 2. Add checks for what the diff touches: callers of changed functions, other entry points that share the changed code, documented examples and data formats. Search for callers; do not assume there are none.
 3. If you cannot tell what a change affects, run everything available and say so.
+4. Before relying on a check that is new to the project or unproven (a custom script or reviewer setup), confirm it fails on a harmless synthetic known-bad input in an isolated copy, never real secrets or live data: a check that cannot fail proves nothing. Established project checks need no such proof.
 
 ## Prove new tests catch the defect
 
@@ -40,4 +41,4 @@ Change nothing unless asked: no edits, commits, branches, or comments and review
 
 ## When checks fail
 
-Investigate the actual failure before changing code. Do not rerun a flaky test until it passes, weaken an assertion, or skip a test to finish; fix the cause or report it as a blocker.
+Investigate the actual failure before changing code. Do not rerun a flaky test until it passes, weaken an assertion, or skip a test to finish; fix the cause or report it as a blocker. After two failed attempts at the same fix, look for prior art before a third: how the project's history, its dependencies or similar projects handle the case.

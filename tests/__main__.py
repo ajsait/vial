@@ -23,11 +23,11 @@ from .harness import Section, guarded
 # In output order. Quick mode runs QUICK only. TOOLING sections test development tooling (the folder named), which a
 # product tree exported without it (ADR-0011) does not hold: they run only where that folder exists.
 SECTIONS = [
-    "entry", "skills_format", "locator", "lessons", "run_at", "onboard", "onboard_lifecycle", "onboard_identity",
-    "merge_guard", "logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_tools", "review",
-    "packages", "setup_plan", "setup_homes", "setup_edges", "bash32", "release", "privacy",
+    "entry", "skills_format", "locator", "task_history", "lessons", "proposals", "vault_review", "spec_revise", "run_at", "onboard", "onboard_lifecycle", "onboard_identity",
+    "merge_guard", "scan_write", "logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_admission", "live_topics", "live_tools", "review",
+    "packages", "command_check", "setup_plan", "setup_homes", "setup_edges", "bash32", "release", "privacy",
 ]
-TOOLING = dict({n: "evals" for n in ("logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_tools", "review")},
+TOOLING = dict({n: "evals" for n in ("logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_admission", "live_topics", "live_tools", "review")},
                release="release")
 # Test modules and fixtures only the TOOLING sections use (left out of an exported product tree with them).
 TOOLING_SUPPORT = ["tests/live_fake.py", "tests/fixtures/logs/"]
