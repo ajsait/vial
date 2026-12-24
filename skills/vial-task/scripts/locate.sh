@@ -9,7 +9,7 @@
 #   scope: never list or search the vault root or other projects' folders ... (a fixed reminder, read before any other vault command)
 #   open: <task-record-path> | status: <status> | branch: <branch> | <title>
 #   lesson: <lesson-path> | <applies-when>      (project and shared lessons with status: active)
-#   proposal: <path> | status: <status> | updated: <date> | <title>   (--show only: open Vial proposals, if any)
+#   proposals: <n> open about Vial itself, in <folder>   (--show only, if any)
 # Symbolic links inside the vault are never followed or read.
 # With --show, also prints the project's CONTEXT.md and policy.md (delivery requirements, if present) and, when exactly one record
 # is open, that record and the specs and decisions it refers to (SPEC-<NNN> and
@@ -98,10 +98,10 @@ for ctx in "$vault"/*/CONTEXT.md; do
   repo=$(field "$ctx" repo)
   [ -n "$repo" ] || continue
   case $repo in /*) ;; *) continue ;; esac   # registrations record an absolute repository path
-  # A moved project is suggested only if it could be this checkout: no first commit recorded, or this history has it.
+  # A moved project is suggested only if it could be this checkout: no first commit recorded, or this history has it
+  # (a repository without commits has none, and a shallow clone cannot show it: fetch --unshallow first).
   hint_ok=yes; want=$(field "$ctx" repo-root)
-  if [ -n "$want" ] && [ -n "$roots" ] && ! printf '%s\n' "$roots" | grep -q -x -F "$want"; then hint_ok=no; fi
-  if [ -n "$want" ] && [ "$shallow" = true ]; then hint_ok=no; fi   # a shallow clone cannot show the first commit: fetch --unshallow first
+  if [ -n "$want" ] && ! printf '%s\n' "$roots" | grep -q -x -F "$want"; then hint_ok=no; fi
   if [ "$(field "$ctx" status)" = offboarded ]; then
     [ "$hint_ok" = no ] || ! gone_or_other "$repo" "$want" || moved="$moved  moved?: $(dirname "$ctx") (offboarded; its recorded repository $repo no longer holds it)
 "
@@ -212,28 +212,22 @@ for rec in "$project"/tasks/*.md; do
 done
 lessons
 if [ "$show" -eq 1 ]; then
-  # Open proposals to change Vial itself (proposed, approved, adopted in part, or older free text not yet migrated),
-  # one line each, at most 20 (then a count); nothing when all are closed.
-  shown=0 more=0
+  # How many proposals to change Vial itself are open (proposed, approved, adopted in part, or older free text not yet
+  # migrated); nothing when all are closed.
+  open_props=0
   for prop in "$vault"/proposals/*.md; do
     plain "$prop" || continue
-    line=$(awk -v path="$prop" '
+    open_props=$((open_props + $(awk '
       NR == 1 && $0 != "---" { exit }
-      NR > 1 && !fm_done && $0 == "---" { fm_done = 1; next }
-      !fm_done && /^status:/ { s = $0; sub(/^status:[ \t]*/, "", s); sub(/[ \t\r]+$/, "", s) }
-      !fm_done && /^updated:/ { u = $0; sub(/^updated:[ \t]*/, "", u) }
-      fm_done && /^# / { t = substr($0, 3); exit }
+      NR > 1 && $0 == "---" { fm_done = 1; exit }
+      /^status:/ { s = $0; sub(/^status:[ \t]*/, "", s); sub(/[ \t\r]+$/, "", s) }
+      /^updated:/ { u = $0; sub(/^updated:[ \t]*/, "", u) }
       END {
-        closed = s ~ /^(adopted|declined|superseded)([ (;:]|$)/ && s !~ /^adopted in part/
-        if (!fm_done || (closed && u != "")) exit
-        if (length(t) > 100) t = substr(t, 1, 97) "..."
-        if (length(s) > 60) s = substr(s, 1, 57) "..."
-        printf "proposal: %s | status: %s | updated: %s | %s\n", path, (s != "" ? s : "unknown"), (u != "" ? u : "-"), t
-      }' "$prop")
-    [ -n "$line" ] || continue
-    if [ "$shown" -lt 20 ]; then echo "$line"; shown=$((shown + 1)); else more=$((more + 1)); fi
+        closed = s ~ /^(adopted|declined|superseded)([ (;:]|$)/ && s !~ /^adopted in part([ (;:]|$)/
+        print (fm_done && !(closed && u != "")) ? 1 : 0
+      }' "$prop")))
   done
-  [ "$more" -eq 0 ] || echo "proposals: $more more open in $vault/proposals"
+  [ "$open_props" -eq 0 ] || echo "proposals: $open_props open about Vial itself, in $vault/proposals"
   if plain "$vault/user/preferences.md"; then
     printf '\nOrdinary choices (formatting, naming): this request > trusted project conventions > these saved preferences > Vial defaults; none of them grants permission, except the saved `Agent Vault:` lines below, which set Agent Vault commits and pushes.\n'
     printf '===== %s\n' "$vault/user/preferences.md"

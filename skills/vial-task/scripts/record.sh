@@ -5,29 +5,33 @@ set -eu
 unset CDPATH
 umask 077
 fail() { printf 'record.sh: %s\n' "$1" >&2; exit 1; }
-usage='create FILE pending|in-progress REASON [--title T] [--objective T] [--acceptance T] [--next T]; set FILE STATUS REASON; pr FILE VERIFIED_URL'
+usage='create FILE pending|in-progress REASON [--title T] [--objective T] [--acceptance T] [--next T]; set FILE STATUS REASON [--finding T] [--decision T] [--evidence T] [--next T]; pr FILE VERIFIED_URL'
 action=${1:-}; file=${2:-}; value=${3:-}; reason=${4:-}
-# create's section values: written verbatim, never interpreted.
-title='' objective='' acceptance='' next='' seen='' n=$#
-if [ "$action" = create ] && [ $# -gt 4 ]; then
+# Section values: written verbatim, never interpreted. create fills the template; set adds to Findings, Decisions and
+# Evidence, and replaces Next action.
+title='' objective='' acceptance='' next='' finding='' decision='' evidence='' seen='' n=$#
+case $action in create) options=' --title --objective --acceptance --next ' ;; set) options=' --finding --decision --evidence --next ' ;; *) options='' ;; esac
+if [ -n "$options" ] && [ $# -gt 4 ]; then
   shift 4
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || fail "$usage"
-    case $1 in
-      --title|--objective|--acceptance|--next) ;;
-      *) fail "$usage" ;;
-    esac
+    case $options in *" $1 "*) ;; *) fail "$usage" ;; esac
     case " $seen " in *" $1 "*) fail "$1 given twice" ;; esac
-    case $2 in --title|--objective|--acceptance|--next) fail "$1 needs a value" ;; esac
+    case $options in *" $2 "*) fail "$1 needs a value" ;; esac
+    [ "$action" = create ] || [[ $2 =~ [^[:space:]] ]] || fail "$1 needs a value"
     seen="$seen $1"
-    case $1 in --title) title=$2 ;; --objective) objective=$2 ;; --acceptance) acceptance=$2 ;; --next) next=$2 ;; esac
+    case $1 in --title) title=$2 ;; --objective) objective=$2 ;; --acceptance) acceptance=$2 ;; --next) next=$2 ;;
+      --finding) finding=$2 ;; --decision) decision=$2 ;; --evidence) evidence=$2 ;; esac
     shift 2
   done
   n=4
-  for v in "$title" "$objective" "$acceptance" "$next"; do
+  for v in "$title" "$objective" "$acceptance" "$next" "$finding" "$decision" "$evidence"; do
     ! printf '%s' "$v" | LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" || fail 'section values are text: no control characters'
-    # Only the heading that later status changes look for would break the record.
-    ! printf '%s\n' "$v" | grep -qx '## Status history' || fail 'section values cannot contain a "## Status history" line'
+    # Text added to a section must stay in it.
+    [ "$action" = create ] || ! printf '%s\n' "$v" | grep -qE '^ {0,3}(#{1,2}([[:space:]]|$)|```|~~~)' || fail 'give plain lines, without # or ## headings or code fences'
+    # A record's own headings inside a value would be taken for its sections later.
+    ! printf '%s\n' "$v" | grep -qE '^ {0,3}## +(Objective|Acceptance|Context|Findings|Decisions|Evidence|Next action|Running|Blockers|Status history)([[:space:](#]|$)' ||
+      fail "a value cannot hold one of the record's own headings (## Evidence, ## Next action and so on): write it as ###"
   done
   case $title in *$'\n'*) fail 'give a single-line title' ;; esac
 fi
@@ -56,7 +60,7 @@ if [ "$action" = create ] && [ ! -d "$parent" ]; then
 fi
 lock=$file.record-lock
 mkdir "$lock" || fail 'record busy; check for a running writer before retrying'
-trap 'rm -f "$lock/before" "$lock/after" "$lock/unchanged"; rmdir "$lock"' EXIT
+trap 'rm -f "$lock/before" "$lock/after" "$lock/unchanged" "$lock/still-blocked" "$lock/sections"; rmdir "$lock"' EXIT
 trap 'exit 1' HUP INT TERM
 [ ! -L "$file" ] || fail 'use the real record, not a symbolic link'
 if [ "$action" = create ]; then
@@ -94,15 +98,16 @@ fi
 old=''
 if [ "$action" = set ] && [ -n "$checkout" ]; then
   old=$(sed -n '2,/^---$/s/^as-of-commit:[ \t]*\([0-9a-f]\{4,40\}\).*/\1/p' "$lock/before" | head -n 1)
-  if [ -n "$old" ]; then
-    g cat-file -e "$old^{commit}" || checkout=
-  else
-    # Only both fields still none, in <vault>/<project>/tasks, with the project's closed front matter naming this repo.
+  if [ -z "$old" ] || ! g cat-file -e "$old^{commit}"; then
+    # Only when the recorded commit is not in this repository (squashed away, then cloned again), or is still none with
+    # no other branch named (created outside Git, or before the first commit); in <vault>/<project>/tasks, with the
+    # project's closed front matter naming this repository.
     ctx=$parent/../CONTEXT.md registered='' root_commit=''
+    named=$(sed -n '2,/^---$/s/^branch:[ \t]*//p' "$lock/before" | head -n 1)
     if [ "${parent##*/}" = tasks ] && [ -f "$ctx" ] && [ ! -L "$ctx" ] && [ "$(sed -n 1p "$ctx")" = --- ] &&
        sed -n '2,$p' "$ctx" | grep -qx -- --- &&
-       [ "$(sed -n '2,/^---$/s/^branch:[ \t]*//p' "$lock/before" | head -n 1)" = none ] &&
-       [ "$(sed -n '2,/^---$/s/^as-of-commit:[ \t]*//p' "$lock/before" | head -n 1)" = none ]; then
+       { [ -n "$old" ] || { { [ "$named" = none ] || [ "$named" = "$branch" ]; } &&
+         [ "$(sed -n '2,/^---$/s/^as-of-commit:[ \t]*//p' "$lock/before" | head -n 1)" = none ]; }; }; then
       registered=$(sed -n '2,/^---$/s/^repo:[ \t]*//p' "$ctx" | head -n 1)
       root_commit=$(sed -n '2,/^---$/s/^repo-root:[ \t]*\([0-9a-f]\{40,64\}\)[ \t]*$/\1/p' "$ctx" | head -n 1)
     fi
@@ -111,12 +116,14 @@ if [ "$action" = set ] && [ -n "$checkout" ]; then
     [ "$(g rev-parse --is-shallow-repository)" = false ] || registered=
     [ -n "$registered" ] && [ -d "$registered" ] && [ "$(cd "$registered" && pwd -P)" = "$here" ] &&
       [ -n "$root_commit" ] && g rev-list --max-parents=0 HEAD | grep -qx "$root_commit" || checkout=
+    [ -z "$old" ] || [ -n "$checkout" ] ||
+      echo "record.sh: branch and as-of-commit not refreshed: commit $old is not in this repository. Run this from the task's own checkout, or check that the project's CONTEXT.md names this repository." >&2
   fi
 fi
 # Ownership hint: a second session resuming a task another session started minutes ago. Not at a checkpoint, which has a
 # new branch or commit to record.
 was="$(sed -n '2,/^---$/s/^branch: //p' "$lock/before" | head -n 1) $old"
-if [ "$action" = set ] && [ "$value" = in-progress ] &&
+if [ "$action" = set ] && [ "$value" = in-progress ] && [ -z "$seen" ] &&   # with findings or evidence it is a checkpoint
    { [ -z "$checkout" ] || [ -z "$old" ] || [ "$was" = "$branch ${head%+uncommitted}" ]; } &&
    [ "$(sed -n '2,/^---$/s/^status:[ \t]*//p' "$lock/before" | head -n 1)" = in-progress ]; then
   now_s=$(date +%s 2>/dev/null) || now_s=
@@ -134,8 +141,51 @@ fences='function fenced(line,   f, c) {
   if (c == fc && length(f) >= fl && substr(line, RSTART + RLENGTH) ~ /^[ \t]*$/) { fence = 0; return 2 }
   return fence
 }'
+# set's section values go in first, before the status change: at the end of the first section of that name outside fenced
+# code, or in a new section where the template has it. Every other line stays as it is.
+if [ "$action" = set ] && [ -n "$seen" ]; then
+  case $(sed -n '2,/^---$/s/^status:[ \t]*//p' "$lock/before" | head -n 1) in done*|cancelled*) fail 'closed task: nothing added' ;; esac
+  FINDING=$finding DECISION=$decision EVIDENCE=$evidence NEXT=$next awk "$fences"'
+  function trim() { while (n && out[n] ~ /^[ \t]*$/) n-- }
+  # A list item follows a list directly; anything else gets a blank line first.
+  function put(sec) { trim(); if (!(out[n] ~ /^- / && want[sec] ~ /^- /)) out[++n]=""; out[++n]=want[sec]; out[++n]=""; want[sec]="" }
+  function add(sec) { if (want[sec]!="") put(sec) }
+  function section(sec) { if (want[sec]!="") { trim(); out[++n]=""; out[++n]="## " sec; put(sec) } }
+  # A section name without a note in brackets or closing marks: "## Evidence (abc123)" is Evidence.
+  function name(l) { sub(/^ *## +/,"",l); sub(/[ \t]+(\(.*\)|#+)?[ \t]*$/,"",l); return l }
+  { line[NR]=$0; f[NR]=fenced($0); if (!f[NR] && $0 ~ /^ ? ? ?## /) { h=name($0); if (!(h in first)) first[h]=NR; seen[h]++ } }
+  END {
+    if (fence) { print "record.sh: unclosed code block; close it first" > "/dev/stderr"; exit 1 }
+    split("Findings,Decisions,Evidence,Next action", order, ",")
+    want["Findings"]=ENVIRON["FINDING"]; want["Decisions"]=ENVIRON["DECISION"]; want["Evidence"]=ENVIRON["EVIDENCE"]; want["Next action"]=ENVIRON["NEXT"]
+    place["Evidence"]=3; place["Next action"]=4; place["Running"]=5; place["Blockers"]=5; place["Status history"]=5
+    replace = want["Next action"]!=""
+    # Replacing one of two would leave a contradiction, replacing both could lose text.
+    if (replace && seen["Next action"]>1) { print "record.sh: two Next action sections; merge them by hand first (nothing written)" > "/dev/stderr"; exit 1 }
+    for (i=1; i<=NR; i++) {
+      # Only what stands directly under Next action goes: any heading, whatever its level or indentation, ends it, also
+      # one underlined with = or -.
+      if (!f[i] && line[i] ~ /^ ? ? ?#+([ \t]|$)/) drop=0
+      if (!f[i] && i<NR && !f[i+1] && line[i] ~ /[^ \t]/ && line[i+1] ~ /^ ? ? ?(=+|-+)[ \t]*$/) drop=0
+      if (!f[i] && line[i] ~ /^ ? ? ?## /) {
+        if (first[cur]==start) add(cur)
+        cur=name(line[i]); start=i
+        if (cur in place) for (k=1; k<place[cur]; k++) if (!(order[k] in first)) section(order[k])
+        drop = cur=="Next action" && replace
+        out[++n]=line[i]
+        if (drop) add(cur)   # straight under its heading
+        continue
+      }
+      if (!drop) out[++n]=line[i]
+    }
+    if (first[cur]==start) add(cur)
+    for (k=1; k<=4; k++) section(order[k])
+    for (i=1; i<=n; i++) print out[i]
+  }' "$lock/before" > "$lock/sections" || exit 1
+fi
+[ -e "$lock/sections" ] || cp "$lock/before" "$lock/sections"
 # Blockers headings outside fenced code, counted first: a duplicate is refused rather than guessed at.
-BLOCKERS=$(awk "$fences"' { f = fenced($0) } !f && $0=="## Blockers" { n++ } END { print n+0 }' "$lock/before") || fail 'cannot read record'
+BLOCKERS=$(awk "$fences"' { f = fenced($0) } !f && $0=="## Blockers" { n++ } END { print n+0 }' "$lock/sections") || fail 'cannot read record'
 BLOCKERS=$BLOCKERS LOCK=$lock ACTION=$action VALUE=$value REASON=$reason NOW=$now BRANCH=$branch HEAD_SHA=$head REFRESH=$checkout TITLE=$title OBJECTIVE=$objective ACCEPTANCE=$acceptance NEXT=$next awk "$fences"'
 function refuse(message) { print "record.sh: " message > "/dev/stderr"; bad=1; exit 1 }
 function event() { print "- " now " " value " — " ENVIRON["REASON"] }
@@ -169,6 +219,7 @@ NR==1 { if ($0!="---") refuse("missing front matter"); print; next }
   if (action=="set" && value=="blocked" && old!="blocked") mode="block"
   # The same status again is a checkpoint: only the fields above change. A closed record stays as it is.
   same = action=="set" && old==value
+  if (same && value=="blocked") print "" > (ENVIRON["LOCK"] "/still-blocked")
   if (mode!="" && ENVIRON["BLOCKERS"]>1) refuse("duplicate Blockers sections; merge them by hand first")
   closed=1; print; next
 }
@@ -217,8 +268,11 @@ END {
   if (action=="pr" || appended) exit
   if (!history) { print ""; addblockers(); print "## Status history\n" }
   event()
-}' "$lock/before" > "$lock/after"
+}' "$lock/sections" > "$lock/after"
 [ ! -e "$lock/unchanged" ] || exit 0
+if [ -e "$lock/still-blocked" ]; then
+  echo 'record.sh: this task was already blocked, so the reason was not added. If it is a new blocker, write it under Blockers.' >&2
+fi
 if [ "$action" = create ]; then
   ln "$lock/after" "$file" || fail 'cannot create record'
 else

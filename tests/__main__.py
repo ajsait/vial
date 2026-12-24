@@ -20,15 +20,16 @@ from typing import List
 
 from .harness import Section, guarded
 
+# The evaluation tooling's own tests.
+EVALS = ["logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_admission", "live_tools", "review"]
 # In output order. Quick mode runs QUICK only. TOOLING sections test development tooling (the folder named), which a
 # product tree exported without it (ADR-0011) does not hold: they run only where that folder exists.
 SECTIONS = [
     "entry", "skills_format", "locator", "task_history", "lessons", "proposals", "vault_review", "spec_revise", "run_at", "onboard", "onboard_lifecycle", "onboard_identity",
-    "merge_guard", "scan_write", "logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_admission", "live_topics", "live_tools", "review",
+    "merge_guard", "scan_write", *EVALS,
     "packages", "command_check", "setup_plan", "setup_homes", "setup_edges", "bash32", "release", "privacy",
 ]
-TOOLING = dict({n: "evals" for n in ("logs", "agent_sessions", "agent_runner", "engines", "affected", "catalogue", "sandbox", "live", "live_admission", "live_topics", "live_tools", "review")},
-               release="release")
+TOOLING = dict({n: "evals" for n in EVALS}, release="release")
 # Test modules and fixtures only the TOOLING sections use (left out of an exported product tree with them).
 TOOLING_SUPPORT = ["tests/live_fake.py", "tests/fixtures/logs/"]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

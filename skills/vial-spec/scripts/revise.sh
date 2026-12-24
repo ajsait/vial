@@ -89,6 +89,11 @@ cp -p "$file" "$lock/live"
 id=$(field id "$lock/live"); revision=$(field revision "$lock/live"); status=$(field status "$lock/live")
 [ "$(field id "$lock/new")" = "$file_id" ] || fail 1 "the edited draft's id is not $file_id"
 [ "$(field revision "$lock/new")" = "$((want + 1))" ] || fail 1 "the edited draft must be revision $((want + 1))"
+case "$(field status "$lock/new")" in
+  approved|draft) ;;
+  implemented) fail 1 "revision $((want + 1)) still says implemented, but its changes are not built yet: set its status to approved and update approved-on (nothing written)" ;;
+  *) fail 1 'the edited draft needs exactly one status: approved (or draft)' ;;
+esac
 new_sha=$(sha "$lock/new")
 live_sha=$(sha "$lock/live")
 [ ! -L "$archive_dir" ] || fail 1 'use a real specs/archive folder'

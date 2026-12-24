@@ -14,6 +14,8 @@ jq, so the caller's own jq expressions run. State keys (written by tests/fake_ho
   runs           Actions runs ({"name", "status", "conclusion", "headSha"}) for `run list --commit` (without it,
                  `run list` is unsupported, as before)
   merge          disabled (default: a rehearsal refuses) | merged | queued | error
+  branch_rules   how main's protection reads (without it, those calls are unsupported): a list of rules | plan (GitHub's 403 in a
+                 private repository whose plan has no protection) | denied (a token without access to it)
   track_origin   true (default): a PR's head is read from the current repository's `origin`; false: from the state
 """
 import json
@@ -213,6 +215,34 @@ def pr_merge(state: Dict[str, Any]) -> None:
         save(state)
 
 
+RULES_ERRORS = {"plan": "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+                "denied": "Resource not accessible by personal access token"}
+
+
+def branch_api(state: Dict[str, Any], path: str) -> bool:
+    """Reads about the repository and main's protection, as state["branch_rules"] says; False for any other call."""
+    m = re.match(r"/?repos/example/rehearsal(?:/(environments|branches/main|branches/main/protection|rules/branches/main))?/?(?:\?.*)?$", path)
+    if "branch_rules" not in state or not m:
+        return False
+    rules, what = state["branch_rules"], m.group(1)
+    if what in ("branches/main/protection", "rules/branches/main"):
+        if isinstance(rules, str):
+            print(json.dumps({"message": RULES_ERRORS[rules], "status": "403"}), end="")  # gh prints the error's body too
+            fail("gh: %s (HTTP 403)" % RULES_ERRORS[rules])
+        if what == "branches/main/protection":
+            print('{"message":"Branch not protected","status":"404"}', end="")
+            fail("gh: Branch not protected (HTTP 404)")
+        jq_out(rules)
+    elif what == "environments":
+        jq_out({"total_count": 0, "environments": []})
+    elif what:
+        jq_out({"name": "main", "protected": False})
+    else:
+        private = isinstance(rules, str)
+        jq_out({"full_name": "example/rehearsal", "private": private, "visibility": "private" if private else "public", "default_branch": "main"})
+    return True
+
+
 def api(state: Dict[str, Any]) -> None:
     """Read-only GETs of a PR's reviews and review comments, and the signs of CI merge-guard looks for
     (workflow files at a ref, statuses and check runs on a ref); anything that writes is refused."""
@@ -221,6 +251,8 @@ def api(state: Dict[str, Any]) -> None:
         (opt("-X") or opt("--method") or "GET").upper() != "GET"
     ci = re.match(r"/?repos/([^/]+/[^/]+)/(?:contents/\.github/workflows\?ref=(.+)|commits/([^/?]+)(?:/(status|check-runs)\?per_page=100)?)$",
                   path)
+    if not writes and branch_api(state, path):
+        return
     if not writes and ci:
         kind = "workflows" if ci.group(2) is not None else ci.group(4) or "commit"
         broken = state.get("api_error")  # True: every call fails; a list: those kinds; "commit" fails as gh does, 404

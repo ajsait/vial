@@ -3,7 +3,7 @@ repository at home, the XDG location, and the writable_roots reader's forms."""
 import os
 import shutil
 
-from .harness import Section, has, write
+from .harness import Section, has, stub, write
 from .setup_plan import Setup
 
 OK_ROOTS = "ok       Codex: Agent Vault writable"
@@ -33,6 +33,23 @@ def claude_entries_and_refusals(t: Section, s: Setup) -> None:
     p = s.st(s3, "plan", "--vault", f"{s3}/AV", "--codex", "no").out
     t.expect(f'add "{s3}/AV" to "additionalDirectories" (create' in p and 'to "allow"' not in p, "vial-setup: Claude Code entries are checked one by one", p,
              fail_name="vial-setup: claude entries")
+    # An entry counts only where Claude Code grants with it: a denied or asked rule is not a permission.
+    denied = t.path("su-deny")
+    write(f"{denied}/.claude/settings.json", '{ "permissions": { "additionalDirectories": ["%s/AV"], "deny": ["Edit(/%s/AV/**)"] } }\n' % (denied, denied))
+    p = s.st(denied, "plan", "--vault", f"{denied}/AV", "--codex", "no").out
+    t.expect(f'add "Edit(/{denied}/AV/**)" to "allow"' in p, "vial-setup: a denied Edit rule is not taken for a granted one", p, fail_name="vial-setup: denied rule")
+    os.makedirs(f"{denied}/.config/vial")
+    write(f"{denied}/.config/vial/agent-vault", f"{denied}/AV\n")
+    write(f"{denied}/.claude/settings.json", '{ "permissions": { "additionalDirectories": ["%s/AV"], "allow": ["Edit(/%s/AV/**)"], "ask": ["Edit(/%s/AV/**)"] } }\n' % (denied, denied, denied))
+    p, so = s.st(denied, "plan", "--vault", f"{denied}/AV", "--codex", "no").out, s.st(denied, "status").out
+    t.expect("wins over" in p and "wins over allow" in so and "may edit the Agent Vault" not in so, "vial-setup: an Edit rule both allowed and asked for is reported", f"{p} | {so}",
+             fail_name="vial-setup: refused and allowed")
+    stub(t.path("no-python", "python3"), "exit 1\n")
+    so = t.bash(s.script, "status", env=s.env(denied), unset=("VIAL_AGENT_VAULT", "CODEX_HOME"), path=[t.path("no-python"), s.bin], merge=True).out
+    t.expect("not checked where" in so and "may edit the Agent Vault" not in so, "vial-setup: without python3 the Claude Code permission is not called granted", so,
+             fail_name="vial-setup: unknown permission")
+    p = t.bash(s.script, "plan", "--vault", f"{denied}/AV", "--codex", "no", env=s.env(denied), unset=("VIAL_AGENT_VAULT", "CODEX_HOME"), path=[t.path("no-python"), s.bin], merge=True).out
+    t.expect('must be in the "allow" list' in p, "vial-setup: without python3 the plan asks to look where the Claude Code permission stands", p, fail_name="vial-setup: unknown permission in the plan")
     write(t.path("su-ctx", "CONTEXT.md"), "# Domain glossary\n")
     r = s.st(s3, "plan", "--vault", t.path("su-ctx"))
     t.init(t.path("su-proj"), "x")

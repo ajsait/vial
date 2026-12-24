@@ -9,7 +9,7 @@ const script = join(dirname(dirname(realpathSync(fileURLToPath(import.meta.url))
 
 function check(name: string, event: any, ctx: any): any {
   try {
-    if (event.toolName !== "bash" || !/push|merge|stash/.test(event.input.command)) return {};
+    if (event.toolName !== "bash" || !(name === "PreToolUse" ? /push|merge|stash/ : /stash/).test(event.input.command)) return {};   // afterwards only a stash matters
     const input = JSON.stringify({ hook_event_name: name, tool_use_id: event.toolCallId, cwd: ctx.cwd, tool_input: { command: event.input.command } });
     const { status, stdout } = spawnSync("bash", [script], { input, encoding: "utf8", timeout: 3000 });
     return status === 0 ? JSON.parse(stdout).hookSpecificOutput ?? {} : {};

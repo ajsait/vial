@@ -67,8 +67,12 @@ class Repo:
     def passes(self, name, r, *says):
         self.t.expect(r.rc == 0 and self.tip() == self.head() and (says or r.err == '') and all(s in r.err for s in says), name, r.out + r.err)
 
-    def refused(self, name, r, needle, head, tip=''):
-        self.t.expect(r.rc != 0 and needle in r.err and self.head() == head and self.tip() == tip and TOKEN not in r.err + r.out, name, r.out + r.err)
+    def refused(self, name, act, needle):
+        """act() is refused with needle, and neither the local commit nor the remote branch moved (both read before it runs)."""
+        before = self.head(), self.tip()
+        r = act()
+        self.t.expect(r.rc != 0 and needle in r.err and (self.head(), self.tip()) == before and TOKEN not in r.err + r.out, name, r.out + r.err)
+        return r
 
 
 def run(t: Section) -> None:
@@ -83,13 +87,10 @@ def run(t: Section) -> None:
 def findings(t: Section) -> None:
     f = Repo(t, 'new')
     f.add('app/my conf.txt', 'one\n' + KEY)
-    before = f.head()
-    r = f.ship('app/my conf.txt')
-    f.refused('finding: a new token stops the commit', r, FOUND, before)
+    r = f.refused('finding: a new token stops the commit', lambda: f.ship('app/my conf.txt'), FOUND)
     t.expect('app/my conf.txt, line 2, rule github-pat' in r.err, 'finding: it is named by file, line and rule', r.err)
     f.git('commit', '-qm', 'by hand'), f.by_hand('app/my conf.txt', 'removed\n')
-    r = f.push()
-    f.refused('finding: a token in an outgoing commit stops the push', r, FOUND, f.head())
+    r = f.refused('finding: a token in an outgoing commit stops the push', f.push, FOUND)
     t.expect('commit ' + f.git('rev-parse', 'HEAD~1')[:7] in r.err, 'finding: and its commit is named', r.err)
     f.add('b.txt', 'two\n')
     r = f.ship('b.txt')
@@ -97,7 +98,7 @@ def findings(t: Section) -> None:
     rule = "[extend]\nuseDefault = true\n[[rules]]\nid = 'internal-host'\nregex = 'corp-[0-9]{6}'\n[[allowlists]]\npaths = ['^fixtures/']\n"
     f = Repo(t, 'rule', **{'.gitleaks.toml': rule})
     f.add('a.txt', 'corp-123456\n')
-    f.refused("finding: the project's own rule stops", f.ship('a.txt'), 'internal-host', f.head())
+    f.refused("finding: the project's own rule stops", lambda: f.ship('a.txt'), 'internal-host')
     for name, files in (('an old token nearby', {'conf.txt': 'zero\none\n' + KEY + 'three changed\n'}), ('an excepted folder', {'fixtures/a.txt': KEY}),
                         ('an allow note', {'b.txt': KEY.strip() + '  # gitleaks' + ':allow\n'}),
                         ('an ignore entry', {'c.txt': KEY, '.gitleaksignore': 'c.txt:github-pat:1\n'})):
@@ -121,7 +122,7 @@ def findings(t: Section) -> None:
     f.git('checkout', '-qb', 'local'), f.by_hand('local.txt', 'local\n'), f.git('checkout', '-q', 'task'), f.git('commit', '-q', '--allow-empty', '-m', 'more')
     f.git('merge', '-q', '--no-ff', '--no-commit', 'local')
     f.add('local.txt', 'local\n' + KEY2)
-    f.refused('merge: a token added while merging stops', f.commit(), FOUND, f.head(), f.tip())
+    f.refused('merge: a token added while merging stops', lambda: f.commit(), FOUND)
     f.add('local.txt', 'local\n')
     f.passes('merge: a local branch merges and pushes', f.ship())
     # Speed: one scan, however many files.
@@ -156,8 +157,8 @@ def writes(t: Section) -> None:
     f.add('a b.txt', 'one\n')
     f.passes('write: without Gitleaks the commit and push go through and say so', f.ship('a b.txt', env=none), UNSCANNED + ': Gitleaks is not installed')
     f.add('mine.txt', 'mine\n'), f.add('sub/theirs.txt', 'theirs\n')
-    f.refused('write: a staged file that was not named stops, and is listed', f.commit('mine.txt', env=none), 'sub/theirs.txt', f.head(), f.tip())
-    f.refused('write: a named file with nothing staged stops', f.commit('mine.txt', 'sub/theirs.txt', 'note.txt', env=none), 'note.txt has nothing staged', f.head(), f.tip())
+    f.refused('write: a staged file that was not named stops, and is listed', lambda: f.commit('mine.txt', env=none), 'sub/theirs.txt')
+    f.refused('write: a named file with nothing staged stops', lambda: f.commit('mine.txt', 'sub/theirs.txt', 'note.txt', env=none), 'note.txt has nothing staged')
     r = f.commit('../mine.txt', 'theirs.txt', env=none, cwd=f.path + '/sub')
     t.expect(r.rc == 0 and r.out == f.head(), 'write: names are relative to the current folder; commit prints the new commit', r.out + r.err)
     f.add('shot 1.png', PNG)
@@ -167,8 +168,8 @@ def writes(t: Section) -> None:
     f.git('update-index', '--add', '--cacheinfo', '160000,' + f.head() + ',lib')
     f.passes('write: a submodule passes', f.ship('lib', env=none), UNSCANNED)
     f.add('a.txt', 'zero\n')
-    for r in (f.commit(env=none), f.ship(env=none)):
-        f.refused('write: without a list of files it stops', r, 'name the files to commit', f.head(), f.tip())
+    for act in (f.commit, f.ship):
+        f.refused('write: without a list of files it stops', lambda: act(env=none), 'name the files to commit')
     stub(f.path + '/.git/hooks/pre-commit', 'echo formatted > made.txt; git add made.txt\n')
     f.add('a.txt', 'one\n')
     before = f.tip()
@@ -182,12 +183,11 @@ def writes(t: Section) -> None:
     t.expect(r.rc == 0 and 'hooks changed the commit' in r.err and r.out == f.head(), 'write: commit alone goes on and says so', r.out + r.err)
     stub(f.path + '/.git/hooks/pre-commit', 'echo "lint failed" >&2; exit 1\n')
     f.add('a.txt', 'two\n')
-    f.refused('write: a failing hook stops the commit and is shown', f.commit('a.txt', env=none), 'lint failed', f.head(), f.tip())
+    f.refused('write: a failing hook stops the commit and is shown', lambda: f.commit('a.txt', env=none), 'lint failed')
     f.git('commit', '-q', '--no-verify', '-m', 'two')
     before = f.tip()
-    f.refused('write: another address stops', f.push(url=f.remote + '.other', env=none), 'origin does not push to', f.head(), before)
-    r = f.run('push', 'task', before, f.remote, 'main', env=none)
-    f.refused('write: another commit than the checked-out one stops', r, 'is not at', f.head(), before)
+    f.refused('write: another address stops', lambda: f.push(url=f.remote + '.other', env=none), 'origin does not push to')
+    f.refused('write: another commit than the checked-out one stops', lambda: f.run('push', 'task', before, f.remote, 'main', env=none), 'is not at')
     f.git('remote', 'set-url', 'origin', f.remote + '.fork-parent'), f.git('remote', 'set-url', '--push', 'origin', f.remote)
     f.passes('write: a fork, with another fetch address, pushes', f.push(env=none), UNSCANNED)
     f = Repo(t, 'default')
@@ -206,8 +206,8 @@ def writes(t: Section) -> None:
     empty = Repo(t, 'empty')
     shutil.rmtree(empty.remote), empty.git('init', '-q', '--bare', '-b', 'main', empty.remote, cwd=t.tmp)
     empty.by_hand('a.txt', 'one\n')
-    empty.refused('write: an empty repository stops, and says to ask first', empty.push(env=none), 'Ask the user; after a yes, push the base branch, main, with --first', empty.head())
-    empty.refused('write: the first push is not a task branch', empty.push('--first', env=none), 'the first push is the base branch, main', empty.head())
+    empty.refused('write: an empty repository stops, and says to ask first', lambda: empty.push(env=none), 'Ask the user; after a yes, push the base branch, main, with --first')
+    empty.refused('write: the first push is not a task branch', lambda: empty.push('--first', env=none), 'the first push is the base branch, main')
     empty.git('checkout', '-q', 'main'), empty.git('merge', '-q', '--ff-only', 'task')
     empty.add('k.txt', KEY), empty.git('commit', '-qm', 'key')
     if shutil.which('gitleaks'):
@@ -244,7 +244,7 @@ def writes(t: Section) -> None:
         f = Repo(t, 'race-' + file)
         f.add('mine.txt', 'mine\n'), Path(f.path, file).write_text('theirs\n')
         stub(f.path + '-bin/gitleaks', f'[ "$2" != --staged ] || git -C "{f.path}" add {file}\n')
-        f.refused(f'write: {name} staged during the scan stops the commit, and is named', f.ship('mine.txt', path=[f.path + '-bin']), 'committed:\n' + file, f.head())
+        f.refused(f'write: {name} staged during the scan stops the commit, and is named', lambda: f.ship('mine.txt', path=[f.path + '-bin']), 'committed:\n' + file)
     # After the push: another session may have pushed on top. Anything else is not confirmed.
     for name, then, confirmed in (('someone pushed on top', 'git update-ref $ref $(git -c user.name=t -c user.email=t@t commit-tree -p $new -m top $new^{tree})', True),
                                   ('the branch is elsewhere', 'git update-ref $ref refs/heads/main', False)):
@@ -262,7 +262,7 @@ def writes(t: Section) -> None:
     f.by_hand('a.txt', 'one\n'), f.git('push', '-q', 'origin', 'task')
     theirs = teammate(f)
     f.by_hand('b.txt', 'two\n')
-    f.refused('write: a push that is not a fast-forward stops', f.push(env=none), 'git push failed', f.head(), theirs)
+    f.refused('write: a push that is not a fast-forward stops', lambda: f.push(env=none), 'git push failed')
 
 
 def teammate(f):
@@ -284,7 +284,7 @@ def replace(t: Section) -> None:
     f = pushed('reword')
     old = f.tip()
     f.git('commit', '-q', '--amend', '-m', 'second')
-    f.refused('replace: without the option a rewritten branch is refused', f.push(), 'git push failed', f.head(), old)
+    f.refused('replace: without the option a rewritten branch is refused', lambda: f.push(), 'git push failed')
     f.git('branch', '-q', '--set-upstream-to=origin/main')
     f.t.expect(f.push('--replace', old).rc == 0 and f.tip() == f.head() and f.git('rev-parse', '--abbrev-ref', '@{upstream}') == 'origin/main',
                'replace: a reworded commit replaces the old one, and the upstream stays')
@@ -294,7 +294,7 @@ def replace(t: Section) -> None:
                'replace: a squashed branch replaces the old one')
     old, theirs = f.tip(), teammate(f)
     f.git('commit', '-q', '--amend', '-m', 'again')
-    f.refused("replace: a teammate's commit pushed since stops it", f.push('--replace', old), 'ask the user again', f.head(), theirs)
+    f.refused("replace: a teammate's commit pushed since stops it", lambda: f.push('--replace', old), 'ask the user again')
     f = pushed('default')
     f.git('checkout', '-q', 'main'), f.git('commit', '-q', '--amend', '-m', 'rewritten')
     old = f.tip('main')
@@ -304,7 +304,7 @@ def replace(t: Section) -> None:
         f = pushed('finding')
         old = f.tip()
         f.add('f1.txt', KEY), f.git('commit', '-q', '--amend', '-m', 'second')
-        f.refused('replace: a finding stops it', f.push('--replace', old), FOUND, f.head(), old)
+        f.refused('replace: a finding stops it', lambda: f.push('--replace', old), FOUND)
     # A simulated GitHub: gh answers from a stub, and ssh runs Git's own server side on the local remote.
     for name, answer, allowed in (('an unprotected', 'echo false', True), ('a protected', 'echo true', False), ('an unknown', 'exit 1', False)):
         f = pushed(name.replace(' ', '-'))

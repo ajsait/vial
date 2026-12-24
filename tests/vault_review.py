@@ -41,8 +41,10 @@ def run(t: Section) -> None:
         'shop/lessons/orphan-new.md': lesson('refunds', 'A recent unreferenced lesson', NEW),
         'shop/tasks/stale.md': task('paused', OLD),
         'shop/tasks/fresh.md': task('in-progress', NEW),
+        'shop/tasks/queued.md': task('pending', OLD),
         'shop/tasks/finished.md': task('done', OLD),
         'proposals/old-open.md': f'---\nstatus: proposed\nupdated: {OLD}\n---\n# Old proposal\n',
+        'proposals/old-part.md': f'---\nstatus: adopted in part\nupdated: {OLD}\n---\n# Part\n',
         'proposals/old-closed.md': f'---\nstatus: adopted\nupdated: {OLD}\n---\n# Closed\n',
         'proposals/new-open.md': f'---\nstatus: approved\nupdated: {NEW}\n---\n# New\n',
         'user/preferences.md': '# Preferences\n\n- see [missing user note](notes.md)\n',
@@ -77,10 +79,10 @@ def run(t: Section) -> None:
     t.expect('orphan-old.md' in orphans and 'orphan-new.md' not in orphans and 'cents.md' not in orphans,
              'vault review: only old unreferenced lessons are listed', orphans)
     tasks = group('Open tasks')
-    t.expect('shop/tasks/stale.md: paused' in tasks and 'fresh' not in tasks and 'finished' not in tasks,
+    t.expect('shop/tasks/stale.md: paused' in tasks and 'shop/tasks/queued.md: pending' in tasks and 'fresh' not in tasks and 'finished' not in tasks,
              'vault review: stale open tasks only', tasks)
     props = group('Proposals still open')
-    t.expect('proposals/old-open.md: proposed' in props and 'old-closed' not in props and 'new-open' not in props,
+    t.expect('proposals/old-open.md: proposed' in props and 'proposals/old-part.md: adopted in part' in props and 'old-closed' not in props and 'new-open' not in props,
              'vault review: only old open proposals', props)
     heads = group('The same section heading')
     t.expect('shop/notes/map.md: "Pricing rules"' in heads and 'shop/notes/pricing.md: "Pricing rules"' in heads and 'Only here' not in heads,

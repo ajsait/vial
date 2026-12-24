@@ -2,17 +2,17 @@
 
 This guide takes you from nothing to a first task, and covers updates, rollback, per-project use and removal. Vial installs as each agent's own plugin or package (ADR-0007); a one-time setup skill does the rest and shows every change before making it.
 
-> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. Installing v1.0.0 from GitHub with the commands in section 2 was verified after publication on Pi and Claude Code; 1.1.0 is checked the same way right after it is published. Not yet verified: updating Claude Code to a new release or rolling it back from GitHub, hosted backup and the iCloud check in section 11.
+> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. From GitHub, right after 1.1.0 was published: a new install, the update from 1.0.0 and uninstalling, on Pi and Claude Code. 1.2.0 is checked the same way right after it is published. Not yet verified: rolling back to an earlier release from GitHub, hosted backup and the iCloud check in section 11.
 
 ## 1. Before you start
 
 - **macOS** is tested. Linux and WSL should work but are not tested yet.
 - **Git** and **bash 3.2 or later** (macOS has both).
 - **At least one coding agent**, installed and logged in with your own account: [Pi](https://github.com/earendil-works/pi) or [Claude Code](https://github.com/anthropics/claude-code). [Codex](https://github.com/openai/codex) works as a preview: acceptance testing covers Pi and Claude Code, and Codex support is planned for a later version. Vial never installs them or logs in for you.
-- **For pull requests and merging on GitHub:** `gh` (logged in with `gh auth login`) and `jq`.
+- **For pull requests and merging on GitHub:** `gh` (logged in with `gh auth login`).
 - **Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks)** (tested with 8.30.1). Vial installs none of these.
 
-If Gitleaks is installed, Vial scans once before each commit (the staged changes) and each push (the outgoing commits). It works as Gitleaks normally does: on changed lines, with your project's own settings, ignore file and allow comments. If it finds something, nothing is written and the agent asks you whether it is fake; only after your yes does it add an allow note. The note covers that rule on that line, not the value: a different value put there later passes too, so the agent is told to ask again when a staged change alters the value on an allowed line, whoever made it. The scan catches common mistakes and is not a guarantee: it does not look inside binary files, archives or Git LFS content. If Gitleaks is not installed or cannot run, the commit or push goes ahead, and the agent tells you that it was not scanned. Your project's own Git hooks run as usual.
+If Gitleaks is installed, Vial scans once before each commit (the staged changes) and each push (the outgoing commits). It works as Gitleaks normally does: on changed lines, with your project's own settings, ignore file and allow comments. If it finds something, nothing is written and the agent asks you whether it is fake; only after your yes does it add an allow note. The note covers that rule on that line, not the value: a different value put there later passes too, so the agent is told to ask again when a staged change alters the value on an allowed line, whoever made it. The scan catches common mistakes and is not a guarantee: it does not look inside binary files, archives or Git LFS content. If Gitleaks is not installed or cannot run, the commit or push goes ahead, and the agent tells you that it was not scanned. If your project requires a scan before publishing, the agent checks first that Gitleaks runs, and stops if it does not; a scan that breaks halfway does not stop the push. Your project's own Git hooks run as usual.
 
 ## 2. Install in each agent you use
 
@@ -26,14 +26,14 @@ claude plugin install vial@vial
 **Codex** (preview; support is planned for a later version)
 
 ```sh
-codex plugin marketplace add ajsait/vial --ref v1.1.0
+codex plugin marketplace add ajsait/vial --ref v1.2.0
 codex plugin add vial@vial
 ```
 
 **Pi**
 
 ```sh
-pi install git:github.com/ajsait/vial@v1.1.0
+pi install git:github.com/ajsait/vial@v1.2.0
 ```
 
 Installing in one agent does not affect the others; install in each one you use.
@@ -69,7 +69,7 @@ Start a new session afterwards so the agent picks up Vial.
 
 ## 4. Use it
 
-Vial is on in every project once installed. In a project you have not onboarded, it says so once and offers to onboard; otherwise it works as usual.
+Vial is on in every project once installed. In a project you have not onboarded, it says so once and offers to onboard. It works as usual there, but does not merge or push to the default branch until you onboard it.
 
 ```sh
 cd ~/code/my-project
@@ -78,13 +78,13 @@ claude        # or codex, or pi
 
 **Onboard the project once.** Ask: "Onboard this project." The agent reads the project's instructions and test commands and creates a folder in the Agent Vault. Registration doesn't change your project files.
 
-**Share project instructions.** Even a minimal new project includes two setup files by default. Once you agree on scope, Vial puts shared guidance in `AGENTS.md` at the repository root and creates `CLAUDE.md` beside it with one line: `@AGENTS.md`. It respects file limits and opt-outs and asks first if permission is unclear. Claude Code imports the same instructions that Pi and Codex read directly. This works regardless of which agents you installed.
+**Share project instructions.** A new project, even a minimal one, gets an `AGENTS.md` at its root with the shared guidance. Pi, Codex and Claude Code all read it, whichever of them you installed. Vial respects file limits and opt-outs, and asks first if permission is unclear.
 
-For existing projects, unless you've ruled out repository edits, Vial offers to add missing files or append the import. It needs your permission for this separate edit. Declining or ignoring the offer doesn't affect registration. Existing instructions stay in place, and existing imports aren't duplicated. Vial checks both files together before proposing changes. If it finds a symlink, a possible import cycle or an unclear import, it leaves both files alone and explains why. Projects using `.claude/rules/` need manual review because rules can be conditional. You can run `bash <skill>/scripts/onboard.sh inspect-instructions` from the checkout to see the same read-only check, where `<skill>` is the installed `vial-onboard` directory.
+Claude Code reads `AGENTS.md` by itself since version 2.1.277, but only while there is no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the project or a folder above it (your own `~/.claude/CLAUDE.md` does not count). If your project has one, Vial offers to add the line `@AGENTS.md` to the root `CLAUDE.md`, which imports it. That is a separate edit and needs your yes; declining it doesn't affect registration. Your existing text stays, an existing import isn't repeated, and Vial leaves linked or unclear files alone and says why. A `CLAUDE.md` that an earlier version of Vial made just for the import can stay. You can delete it if it holds nothing else and none of the other Claude files above exists.
 
 **Work as usual.** Ask for a bug fix, a feature, a review. Vial keeps a task record as it goes, so you can stop at any time and a new session continues: just say "continue the work". The record shows when work was queued, started, blocked, paused, resumed or finished, with reasons. Time in progress is elapsed time, not hours worked. Older records keep their gaps. A linked pull request identifies the work, not its current approval or check status. Before claiming something works Vial runs the checks on the exact code and tells you what it did not check.
 
-**Delivering.** Ask it to open a pull request, or to merge once checks pass. A small change the request spells out completely, needing no independent review, needs no task record when it stops at a pull request: the pull request holds its state. Vial merges only with your explicit say-so, through a guard that confirms the exact commit and the checks. For risky changes (money, security, permissions, data migrations, deletions, broad refactors) it first gets an independent review from a fresh session that did not write the code; the first time, it asks which reviewer to use and suggests one from the tools you have. It pushes straight to your default branch only if you ask for that yourself and all of these hold: the branch is unprotected and no rules apply to it, nothing requires a pull request, checks or a review, nothing deploys on that push (or you said it may), the change does not need a review (or you waived it), the tests pass on the exact commit, and the secret scan, if it can run, finds nothing. It replaces commits you have already pushed (to reword or squash them) only on its own task branch and only after asking you each time.
+**Delivering.** Ask it to open a pull request, or to merge once checks pass. A small change the request spells out completely, needing no independent review, needs no task record when it stops at a pull request: the pull request holds its state. Vial merges only with your explicit say-so, through a guard that confirms the exact commit and the checks. For risky changes (money, security, permissions, data migrations, deletions, broad refactors) it first gets an independent review from a fresh session that did not write the code; the first time, it asks which reviewer to use and suggests one from the tools you have. It pushes straight to your default branch only if you ask for that yourself and all of these hold: the branch is unprotected and no rules apply to it (a private repository on GitHub's free plan cannot have any), nothing requires a pull request, checks or a review, nothing deploys on that push (or you said it may), the change does not need a review (or you waived it), the tests pass on the exact commit, and the secret scan, if it can run, finds nothing. It replaces commits you have already pushed (to reword or squash them) only on its own task branch and only after asking you each time.
 
 **If you're the only code owner.** Suppose `main` requires code-owner approval and you're the only code owner for the files you're changing. You can open a pull request, but you can't approve your own. That approval remains mandatory, so Vial won't merge the pull request, even if you own the repository and all checks pass. Vial's independent review doesn't count as GitHub approval. A `CODEOWNERS` entry alone tells you who owns a path, not whether approval is required.
 
@@ -133,7 +133,7 @@ To restore, clone that private repository into a **new, empty folder**. Check th
 
 ## 7. Updates and rollback
 
-Pi and Codex install a specific version (a tag such as `v1.1.0`), so updating is always your choice; Claude Code installs the latest release from Vial's marketplace and updates only when you ask:
+Pi and Codex install a specific version (a tag such as `v1.2.0`), so updating is always your choice; Claude Code installs the latest release from Vial's marketplace and updates only when you ask:
 
 | Agent | Update to a newer version | Roll back |
 |---|---|---|
@@ -152,7 +152,7 @@ If Pi reports that Vial is unavailable, run `pi list` in the project. For a move
 To have Vial on only in chosen projects, install it per project instead of for your user:
 
 - **Claude Code**: inside the project, `claude plugin install vial@vial --scope project`.
-- **Pi**: inside the project, `pi install --local git:github.com/ajsait/vial@v1.1.0`.
+- **Pi**: inside the project, `pi install --local git:github.com/ajsait/vial@v1.2.0`.
 - **Codex** has no per-project install; Vial is on in every Codex project once its block is in `~/.codex/AGENTS.md`.
 
 A per-project install writes the project's own agent settings (`.claude/settings.json`, `.pi/settings.json`); if you commit them, everyone working on the project gets Vial too. To remove it, run inside the project `claude plugin uninstall vial@vial --scope project` or `pi remove --local git:github.com/ajsait/vial`. Per-project installs are not tested yet.

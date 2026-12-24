@@ -56,6 +56,14 @@ def run(t: Section) -> None:
     lo = t.bash(loc, lv2, clone, merge=True).out
     t.expect(f"moved?: {lv2}/oldproj (offboarded" in lo, "locate: an offboarded project whose repository is gone is hinted too", lo,
              fail_name="locate: offboarded moved hint")
+    # A repository without commits has nothing to compare: only a project that recorded no first commit could be it.
+    write(f"{lv2}/known/CONTEXT.md", f"---\nrepo: /gone/known.git\nrepo-root: {'a' * 40}\n---\n")
+    empty = t.path("life", "empty")
+    t.run(["git", "init", "-q", empty])
+    lo = t.bash(loc, lv2, empty, merge=True)
+    t.expect(lo.rc == 2 and "known" not in lo.out and "oldproj" in lo.out, "locate: an empty repository is not offered projects with a known first commit",
+             lo.out, fail_name="locate: empty repository hint")
+    shutil.rmtree(f"{lv2}/known")
     shutil.rmtree(f"{lv2}/oldproj")
     outside = write(t.path("life", "outside", "CONTEXT.md"), "---\nrepo: /x\n---\n")
     rc2 = t.bash(onb, lv2, "--offboard", "../life/outside").rc

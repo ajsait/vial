@@ -5,9 +5,15 @@ folder and environment passed explicitly, and each section has its own temporary
 """
 from __future__ import annotations
 
+import atexit
+import ctypes
 import os
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Union
@@ -147,6 +153,40 @@ def guarded(fn: Callable[[Section], None], t: Section) -> None:
     except Exception as e:  # noqa: BLE001 - any crash must show as a failure, never as silence
         where = traceback.extract_tb(e.__traceback__)[-1]
         t.bad(f"{t.name}: stopped early", f"{type(e).__name__}: {e} ({os.path.basename(where.filename)}:{where.lineno})")
+
+
+# --- copies of the checkout
+_master: Dict[str, str] = {}
+_master_lock = threading.Lock()
+
+
+def copy_tree(src: str, dest: str) -> None:
+    """dest as an independent copy of the folder src. On APFS one call clones the whole tree (files share their blocks until
+    one side changes them); elsewhere the files are copied."""
+    try:
+        done = sys.platform == "darwin" and ctypes.CDLL(None).clonefile(os.fsencode(src), os.fsencode(dest), 0) == 0
+    except (OSError, AttributeError):
+        done = False
+    if not done:
+        shutil.copytree(src, dest, symlinks=True)
+
+
+def checkout_copy(root: str, dest: str) -> None:
+    """dest as a checkout of its own: root's files (uncommitted edits included) over an independent clone at the same commit.
+    Never a copy of .git: in a linked worktree that is a pointer to the real repository. Made once per process, then cloned."""
+    with _master_lock:
+        if root not in _master:
+            base = tempfile.mkdtemp(prefix="vial-tests-checkout.")
+            atexit.register(shutil.rmtree, base, ignore_errors=True)
+            tree = os.path.join(base, "tree")
+            shutil.copytree(root, tree, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+            for cmd in (["clone", "-q", "--no-checkout", root, os.path.join(base, "clone")], ["-C", root, "rev-parse", "HEAD"]):
+                head = subprocess.run(["git", *cmd], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+            shutil.move(os.path.join(base, "clone", ".git"), os.path.join(tree, ".git"))
+            subprocess.run(["git", "-C", tree, "reset", "-q", head], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "-C", tree, "repack", "-adq"], check=True)   # one file for the history, not a thousand to clone
+            _master[root] = tree
+    copy_tree(_master[root], dest)
 
 
 # --- text helpers (grep-like)

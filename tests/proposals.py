@@ -75,46 +75,43 @@ def run(t: Section) -> None:
              "proposals: partial adoption can be updated, then closed as adopted", [x.err for x in steps])
     os.remove(d)
 
-    # AC-2: --show lists open proposals one line each; closed ones are not listed; nothing without proposals.
-    out = t.bash(loc, v, "--show", repo).out
-    lines = [ln for ln in out.splitlines() if ln.startswith("proposal: ")]
-    t.expect(len(lines) == 1 and f"proposal: {c} | status: approved | updated: " in lines[0] and lines[0].endswith("| Shorter records")
-             and "proposal:" not in t.bash(loc, v, repo).out,
-             "proposals: locate.sh --show lists each open proposal on one line, not closed ones, and only with --show", lines)
+    # AC-2 (r2): --show counts the open proposals in one line; closed ones do not count; nothing without open ones.
+    def count() -> list:
+        return [ln for ln in t.bash(loc, v, "--show", repo).out.splitlines() if ln.startswith("proposal")]
+    said = lambda n: [f"proposals: {n} open about Vial itself, in {v}/proposals"]  # noqa: E731
+    t.expect(count() == said(1) and "open about Vial itself" not in t.bash(loc, v, repo).out,
+             "proposals: locate.sh --show counts the open proposals in one line, not closed ones, and only with --show", count())
     set_(c, "superseded", "SPEC-099")
-    t.expect(not [ln for ln in t.bash(loc, v, "--show", repo).out.splitlines() if ln.startswith("proposal: ")],
-             "proposals: nothing is listed when every proposal is closed")
+    t.expect(count() == [], "proposals: nothing is said when every proposal is closed", count())
     for i in range(150):
         prop(f"many-{i:03d}")
     many = t.bash(loc, v, "--show", repo)
-    plines = [ln for ln in many.out.splitlines() if ln.startswith("proposal")]
-    t.expect(many.rc == 0 and len(plines) == 21 and plines[-1] == f"proposals: 130 more open in {v}/proposals"
-             and f"===== {v}/proj/CONTEXT.md" in many.out,
-             "proposals: at most 20 open proposals are listed, then a count; the rest of --show follows", (many.rc, plines[-2:]))
+    t.expect(many.rc == 0 and count() == said(150) and f"===== {v}/proj/CONTEXT.md" in many.out, "proposals: many open proposals stay one line", count())
     for i in range(150):
         os.remove(f"{props}/many-{i:03d}.md")
 
-    # AC-4: an older proposal is listed (recorded status, no date) and migrates with its text kept byte for byte.
+    # AC-4: an older proposal counts as open (recorded status, no date) and migrates with its text kept byte for byte.
     old = prop("old", LEGACY)
-    line = [ln for ln in t.bash(loc, v, "--show", repo).out.splitlines() if ln.startswith("proposal: ")]
+    line = count()
     m = t.bash(helper, "migrate", old)
     migrated = read(old)
     again = t.bash(helper, "migrate", old)
-    gone = [ln for ln in t.bash(loc, v, "--show", repo).out.splitlines() if ln.startswith("proposal: ")]
-    t.expect(line == [f"proposal: {old} | status: adopted (vial-dev PR #45, 19 Dec) | updated: - | Old adopted idea"]
+    gone = count()
+    t.expect(line == said(1)
              and m.rc == 0 and "# Old adopted idea\n\nBody kept  \nexactly\n" in migrated and re.search(r"^created: 2026-12-19$", migrated, re.M)
              and "status recorded before dated history" in migrated and again.rc != 0 and not gone,
-             "proposals: an older proposal is listed until migrated; migration keeps its text and runs once",
+             "proposals: an older proposal counts until migrated; migration keeps its text and runs once",
              (line, m.err, migrated[-300:], gone))
     deco = prop("deco", LEGACY.replace("adopted (vial-dev PR #45, 19 Dec)", "proposed (awaiting review)"))
     md, ad = t.bash(helper, "migrate", deco), set_(deco, "approved")
     direct = prop("direct", LEGACY.replace("adopted (vial-dev PR #45, 19 Dec)", "approved (maintainer, 19 Dec)"))
     dr = set_(direct, "adopted", "PR #9")
     odd = prop("odd", LEGACY.replace("adopted (vial-dev PR #45, 19 Dec)", "adopted? pending confirmation"))
+    before = count()
     t.bash(helper, "migrate", odd)
-    shown = t.bash(loc, v, "--show", repo).out
+    shown = count()
     t.expect(md.rc == 0 and ad.rc == 0 and dr.rc == 0 and len(history(direct)) == 2
              and "approved (maintainer, 19 Dec) — status recorded before dated history" in read(direct)
-             and f"proposal: {odd} | status: adopted? pending confirmation" in shown,
+             and before == shown == said(2),
              "proposals: a decorated older status can be approved after migration; a direct change keeps the old status as "
-             "history; an unrecognised status stays listed", (md.err, ad.err, dr.err, read(direct)[-200:]))
+             "history; an unrecognised status still counts", (md.err, ad.err, dr.err, read(direct)[-200:]))

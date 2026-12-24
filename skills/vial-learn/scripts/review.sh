@@ -143,7 +143,7 @@ for f in "${files[@]+"${files[@]}"}"; do
   case $f in "$project"/tasks/*.md) ;; *) continue ;; esac
   case ${f#"$project"/tasks/} in */*) continue ;; esac
   s=$(field "$f" status)
-  case $s in in-progress|blocked|paused) ;; *) continue ;; esac
+  case $s in pending|in-progress|blocked|paused) ;; *) continue ;; esac
   age=$(days_since "$(field "$f" updated)")
   [ -n "$age" ] && [ "$age" -gt "$STALE_TASK_DAYS" ] && { say "$(rel "$f"): $s, last updated ${age} days ago"; n=$((n + 1)); }
 done
@@ -156,7 +156,7 @@ for f in "${files[@]+"${files[@]}"}"; do
   case $f in "$vault"/proposals/*.md) ;; *) continue ;; esac
   case ${f#"$vault"/proposals/} in */*) continue ;; esac
   s=$(field "$f" status)
-  case $s in proposed|approved) ;; *) continue ;; esac
+  case $s in proposed|approved|'adopted in part') ;; *) continue ;; esac
   age=$(days_since "$(field "$f" updated)")
   [ -n "$age" ] || age=$(days_since "$(field "$f" created)")
   [ -n "$age" ] && [ "$age" -gt "$STALE_PROPOSAL_DAYS" ] && { say "$(rel "$f"): $s, unchanged for ${age} days"; n=$((n + 1)); }

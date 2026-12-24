@@ -25,7 +25,7 @@ def write_state(run: str, prs: List[dict], checks: str = "pass", **scenario: obj
     """Write <run>/fake-gh/state.json; checks is pass, fail or pending for every PR. Returns the state path.
 
     scenario adds the other state keys tests/fake_host/fake_gh.py reads (required, all, checks_error, runs, merge,
-    track_origin; workflows, status, check_runs and api_error for the signs of CI: workflows maps a commit to the
+    track_origin, branch_rules; workflows, status, check_runs and api_error for the signs of CI: workflows maps a commit to the
     names in its .github/workflows (a trailing / for a folder), status a commit to its contexts, check_runs a commit to
     [app, name] pairs, host the API's host (github.com), api_error True or a list of the calls that fail: workflows,
     status, check-runs, commit), for tests that need more than one CI check or a merge

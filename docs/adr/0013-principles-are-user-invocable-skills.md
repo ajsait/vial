@@ -25,3 +25,7 @@ Pstack ships its principles as skills, each with `disable-model-invocation: true
 ## Update, 2026-12-21
 
 `core/ENTRY.md` no longer lists the principles by name; it points at `principles/pstack/` and says to list the folder and read one when its situation arises (maintainer-approved measurement, M7 close item F5). Across about 3,000 evaluation sessions agents never opened a principle file, and a paired Pi comparison (base vs pointer, three runs each of remove-dead-feature, review-branch-heldout, refactor-heldout and deliver-one-pr) gave identical scores and no principle reads in either arm. The pointer saves about 720 bytes (about 180 tokens) on every call. Registration as user-invocable skills is unchanged.
+
+## Update, 2026-12-23
+
+`core/ENTRY.md` now names only the one principle with a trigger (two failed fixes that share a premise: attack-the-premise) by its full path, and says that the others are beside it. It no longer asks agents to list the folder: they never did.

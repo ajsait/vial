@@ -17,22 +17,20 @@ description: Register a project in the Agent Vault so fresh sessions can find it
 
 ## New project from an empty repository
 
-Agree the smallest useful scope first, using the `vial-spec` skill for anything beyond a trivial start. Ask which language, runtime and tools the user wants; do not choose for them, and do not add tools beyond what the first working version needs. When proposing scope, include both shared instruction files.
+Agree the smallest useful scope first, using the `vial-spec` skill for anything beyond a trivial start. Ask which language, runtime and tools the user wants; do not choose for them, and do not add tools beyond what the first working version needs. When proposing scope, include `AGENTS.md`.
 
-Once scope is agreed, build a runnable skeleton with one real test, a documented test command and the [shared instructions](#shared-project-instructions). `AGENTS.md` and `CLAUDE.md` are standard setup even for a minimal or single-feature project. Small scope alone is no reason to ask again. Respect file limits and opt-outs. If permission to add the files is genuinely unclear, ask before adding them. Verify the project, then register it using steps 1–4 above. If the user wants it on GitHub and the repository there is still empty, `vial-deliver` step 2 covers the first push.
+Once scope is agreed, register the empty checkout (step 2 above), so that the spec and the task record have a place. Then build a runnable skeleton with one real test, a documented test command and the [shared instructions](#shared-project-instructions). `AGENTS.md` is standard setup even for a minimal or single-feature project. Small scope alone is no reason to ask again. Respect file limits and opt-outs. If permission to add it is genuinely unclear, ask first. Verify the project, then do steps 3 and 4. If the user wants it on GitHub and the repository there is still empty, `vial-deliver` step 2 covers the first push.
 
 ## Shared project instructions
 
-Run `bash <skill>/scripts/onboard.sh inspect-instructions` from the checkout before offering setup and again before acting on permission. It only reads. **`conflict`, any error or uncertainty stops the whole setup.** Explain why. Don't offer or change either file, even a missing one. Registration stands.
+`AGENTS.md` at the repository root is enough for Pi, Codex and Claude Code (2.1.277 or later). But Claude Code skips it while a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` stands in the repository root or a folder above, unless one of those imports it (the user's own `~/.claude/CLAUDE.md` does not count). So look at which of these files exist (`ls -la`, so that links show) and read them before you offer anything:
 
-Use the result at the repository root, regardless of installer. It isn't permission:
+- **No `AGENTS.md`:** add it, with confirmed project guidance such as the test command or a link to it. Never copy Claude-specific rules into it.
+- **No Claude file:** add none. If the user has an older Claude Code, say that it needs an update.
+- **Any of them already imports this repository's `AGENTS.md` (`@AGENTS.md` in the root, `@../AGENTS.md` in `.claude/`; an import counts from the folder of the file it stands in, so `@AGENTS.md` in a folder above means that folder's own; if only an untracked `CLAUDE.local.md` imports it while a tracked Claude file does not, say that teammates miss it), or `CLAUDE.md` is a link to `AGENTS.md`:** nothing to add.
+- **Otherwise:** the line `@AGENTS.md`, on its own, at the end of the root `CLAUDE.md`; create that file with just this line if it does not exist. Never edit the other files. This needs the user's yes, in a new project too (there it only comes up when a folder above has a Claude file).
 
-- `ready`: nothing to add.
-- `create-agents`: add only `AGENTS.md` with confirmed project guidance such as the test command or a link to it. Never copy Claude-specific rules.
-- `add-import`: create `CLAUDE.md` with just `@AGENTS.md` on its own line, or append that line on a fresh line without changing existing text.
-- `create-both`: add the guidance and import as above.
-
-Never duplicate an existing import or edit `.claude/CLAUDE.md` or `CLAUDE.local.md`. If the check reports `import: CLAUDE.local.md`, check Git tracking and explain that an untracked file won't reach teammates. After edits, verify `ready` and that all previous text is intact.
+Leave all of them alone and explain why when one is any other link, symbolic or hard (`ls -la` shows a link count above 1), when `AGENTS.md` itself imports files, or when you cannot tell whether an import counts (for example inside a code block or a comment). Look again right before you write: the files may have changed since you asked. Afterwards check with `git status` and `git diff` that only your lines were added, and read a file you created.
 
 ## Moved or re-cloned repository
 

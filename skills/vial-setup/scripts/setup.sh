@@ -81,8 +81,21 @@ codex_roots() { # writable_roots of the top-level [sandbox_workspace_write] sett
     on { sub(/#.*/, ""); print; if (index($0, "]")) on = 0 }' "$toml" | grep -o '"[^"]*"' | tr -d '"'
 }
 codex_writable() { codex_roots | grep -q -x -F "$1"; }
-claude_dir_entry() { [ -f "$claude_settings" ] && grep -q -F "\"$1\"" "$claude_settings"; }
-claude_edit_entry() { [ -f "$claude_settings" ] && grep -q -F "\"Edit(/$1/**)\"" "$claude_settings"; }
+claude_listed() { # claude_listed <list under permissions> <entry>: 0 yes, 4 no, anything else not known (no python3, invalid JSON)
+  python3 -I -B -c 'import json,sys
+try: p = json.load(open(sys.argv[1])).get("permissions") or {}; found = sys.argv[3] in (p.get(sys.argv[2]) or [])
+except Exception: sys.exit(3)
+sys.exit(0 if found else 4)' "$claude_settings" "$1" "$2" >/dev/null 2>&1
+}
+claude_has() { # not known: a plain search of the file
+  [ -f "$claude_settings" ] || return 1
+  rc=0; claude_listed "$1" "$2" || rc=$?
+  case $rc in 0) return 0 ;; 4) return 1 ;; *) grep -q -F "\"$2\"" "$claude_settings" ;; esac
+}
+claude_unknown() { local rc=0; [ -f "$claude_settings" ] || return 1; claude_listed allow "$1" || rc=$?; [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; }
+claude_refused() { claude_listed deny "Edit(/$1/**)" || claude_listed ask "Edit(/$1/**)"; }   # both win over allow
+claude_dir_entry() { claude_has additionalDirectories "$1"; }
+claude_edit_entry() { claude_has allow "Edit(/$1/**)"; }
 claude_permits() { claude_dir_entry "$1" && claude_edit_entry "$1"; }
 settings_valid() { # ok, invalid, absent or not run (python3 for JSON; 3.11 or later for TOML)
   [ -f "$1" ] || { printf absent; return; }
@@ -248,7 +261,10 @@ if [ "$mode" = status ]; then
   elif command -v codex >/dev/null 2>&1; then say "info     Codex: installed, Vial not set up for it"; fi
   if claude_set_up "$v"; then
     case $(settings_valid "$claude_settings" json) in invalid) say "warning  Claude Code: $claude_settings is not valid JSON" ;; ok) say "ok       Claude Code: $claude_settings is valid JSON" ;; 'not run') say "not run  Claude Code: JSON check of $claude_settings (needs python3)" ;; esac
-    if claude_permits "$v"; then say "ok       Claude Code: may edit the Agent Vault"; else say "missing  Claude Code: one of the two permission entries for the Agent Vault (run setup)"; fi
+    if claude_refused "$v"; then say "warning  Claude Code: \"Edit(/$v/**)\" is also under deny or ask in $claude_settings, which wins over allow: ask the user whether to remove it there"
+    elif claude_permits "$v"; then
+      if claude_listed allow "Edit(/$v/**)"; then say "ok       Claude Code: may edit the Agent Vault"; else say "not run  Claude Code: both permission entries are in $claude_settings, but not checked where (needs python3 and valid JSON)"; fi
+    else say "missing  Claude Code: one of the two permission entries for the Agent Vault (run setup)"; fi
     if command -v claude >/dev/null 2>&1; then if plugin_claude; then say "ok       Claude Code: Vial plugin installed"; else say "missing  Claude Code: Vial plugin not installed (or its plugin list could not be read)"; fi
     else say "missing  Claude Code: set up, but claude is not installed"; fi
   elif claude_dir_entry "$v"; then say "info     Claude Code: the Agent Vault is in additionalDirectories but its Edit rule is missing (if Vial should be set up for Claude Code, run setup)"
@@ -424,6 +440,8 @@ END TEXT
     claude_dir_entry "$vault" || e="\"$vault\" to \"additionalDirectories\""
     claude_edit_entry "$vault" || e="${e:+$e and }\"Edit(/$vault/**)\" to \"allow\""
     if [ -n "$e" ]; then copy_first "$claude_settings"; emit "In $claude_settings, under \"permissions\", add $e (create the file or the keys if missing; keep everything else)."; fi
+    if [ -z "$e" ] && claude_unknown "Edit(/$vault/**)"; then emit "Look in $claude_settings: \"Edit(/$vault/**)\" must be in the \"allow\" list under \"permissions\", and in neither \"deny\" nor \"ask\" (setup could not tell: that needs python3 and valid JSON)."; fi
+    if claude_refused "$vault"; then copy_first "$claude_settings"; ask "\"Edit(/$vault/**)\" is under \"deny\" or \"ask\" in $claude_settings, which wins over \"allow\". May it go? Only if yes: remove that one entry there, keeping everything else."; fi
     if [ "$moved" = yes ]; then step_claude_out "$old_vault" "the previous Agent Vault"; fi
   elif [ -n "$old_vault" ]; then step_claude_out "$old_vault" "Claude Code is not chosen"; fi
 

@@ -29,10 +29,10 @@ def run(t: Section) -> None:
     vendored = sorted(d[len("principle-"):] for d in os.listdir(pstack) if d.startswith("principle-") and os.path.isdir(os.path.join(pstack, d)))
     text = read(entry)
     t.expect(len(vendored) == 24, "24 principles vendored")
-    # ENTRY points at the folder: discovery, conditional reading and the premise trigger, not a name list.
-    t.expect("`<Vial home>/principles/pstack/`: list that folder and read a principle's `SKILL.md` when its situation arises" in text
-             and "attack-the-premise" in text and os.path.isdir(os.path.join(pstack, "principle-attack-the-premise")),
-             "entry points at the principles folder")
+    # ENTRY names the one principle with a trigger, by a path that exists, and says where the others are.
+    trigger = "principles/pstack/principle-attack-the-premise/SKILL.md"
+    t.expect(f"After two failed fixes that share a premise, read `<Vial home>/{trigger}`" in text and "are beside it" in text
+             and os.path.isfile(os.path.join(t.root, trigger)), "entry points at the premise principle and the principles folder")
     # Registered as skills (ADR-0013): only the user invokes them, so none adds a description to a session's prompt.
     head = lambda n: read(os.path.join(pstack, f"principle-{n}", "SKILL.md")).split("---", 2)[1].splitlines()  # noqa: E731
     open_to_model = [n for n in vendored if f"name: principle-{n}" not in head(n) or "disable-model-invocation: true" not in head(n)]

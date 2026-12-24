@@ -3,7 +3,7 @@
 # condition holds; then confirm the merge from the remote. Never bypasses protections.
 #
 # Usage: merge-guard.sh <pr> <full-expected-head-sha> [--method squash|merge|rebase] [--subject <text>]
-#                       [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...]
+#                       [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...] [--allow-untested]
 #
 # --require-check names a check that must have passed on this head, as the host lists it: absent, skipped or neutral is
 # not a pass. Other skipped checks are only listed: many projects skip jobs on purpose.
@@ -26,7 +26,10 @@
 #  12  --allow-no-checks, but the host shows signs of CI (workflow files, or statuses or check runs on the base) that no
 #      --not-pr-ci names; they are listed. Name one, exactly as listed, only when the user has said that it does not
 #      check pull requests. The guard does not read the workflow files.
-#  13  a check or workflow that must pass was skipped, neutral or (a check) absent
+#  13  a check or workflow that must pass was skipped, neutral or (a check) absent; or every check was skipped
+#
+# --allow-untested lets a head merge although no check passed on it (7: none ran, for example a workflow that ignores
+# documentation; 13: all were skipped): only when the user says so for this head, in the current conversation.
 #
 # Checks come from the host's check API. When the credentials cannot read it (for example a
 # fine-grained token, which has no Checks permission), the guard can use GitHub Actions runs for
@@ -36,11 +39,11 @@
 # not replace branch protection on the host. The guard also cannot see Vial's independent review:
 # the caller must confirm that review covered the expected SHA before calling it.
 set -u
-usage() { echo "usage: merge-guard.sh <pr> <full-expected-head-sha> [--method squash|merge|rebase] [--subject <text>] [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...]" >&2; exit 2; }
+usage() { echo "usage: merge-guard.sh <pr> <full-expected-head-sha> [--method squash|merge|rebase] [--subject <text>] [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...] [--allow-untested]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 pr=$1 expected=$2; shift 2
 printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || { echo "merge-guard: expected head must be a full commit SHA" >&2; exit 2; }
-method=squash allow_no_checks=0 required_checks='' required_workflows='' not_pr_ci='' subject='' has_subject=0
+method=squash allow_no_checks=0 allow_untested=0 required_checks='' required_workflows='' not_pr_ci='' subject='' has_subject=0
 nl='
 '
 while [ $# -gt 0 ]; do
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
     --require-check) [ $# -ge 2 ] && [ -n "$2" ] || usage; required_checks="$required_checks$2$nl"; shift 2 ;;
     --actions-required) [ $# -ge 2 ] || usage; required_workflows="$required_workflows$2$nl"; shift 2 ;;
     --allow-no-checks) allow_no_checks=1; shift ;;
+    --allow-untested) allow_untested=1; shift ;;
     --not-pr-ci) [ $# -ge 2 ] && [ -n "$2" ] || usage; not_pr_ci="$not_pr_ci$2$nl"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -79,10 +83,11 @@ case $mergeable in
 esac
 
 err=$(mktemp); trap 'rm -f "$err"' EXIT
+# A line break in a name becomes a control character, so one check is one line and never matches another name.
 # Succeeds when checks were read: "bucket|name" lines printed, or no output and no error text.
 # `gh pr checks` also exits non-zero for failed (1) or pending (8) checks, so the exit code alone cannot tell.
 read_checks() {
-  out=$(gh pr checks "$pr" "$@" --json bucket,name --jq '.[] | .bucket + "|" + .name' 2>"$err")
+  out=$(gh pr checks "$pr" "$@" --json bucket,name --jq '.[] | .bucket + "|" + (.name | gsub("[\r\n]"; "\u0001"))' 2>"$err")
   [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
   [ ! -s "$err" ] || grep -Eqi 'no checks reported|no required checks' "$err"
 }
@@ -107,6 +112,8 @@ ci_signs() {
     gh api --hostname "$host" --paginate "repos/$repo/commits/$base/check-runs?per_page=100" \
       --jq '.check_runs[] | select(.app.slug != "github-actions") | .name | '"$one" 2>"$err"
 }
+# The states of the check or workflow with this exact name, from "state|name" lines.
+named() { NAME=$1 awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["NAME"] { print substr($0, 1, i - 1) }'; }
 # Every check is read once, for the decision when the host requires none, --require-check and the list of skipped ones.
 if buckets=$(read_checks --required) && { all=$(read_checks) || [ -n "$buckets" ]; }; then
   source="checks"
@@ -117,13 +124,13 @@ elif denied; then
   [ -z "$required_checks" ] || { say "checks are unreadable with these credentials, so --require-check cannot be confirmed"; exit 10; }
   source="Actions runs for $head" all=''
   runs=$(gh run list --commit "$head" --json name,status,conclusion --jq '.[] |
-    .name + "|" + (if .status != "completed" then "pending"
+    (if .status != "completed" then "pending"
                    elif .conclusion == "success" then "pass"
                    elif (.conclusion == "skipped" or .conclusion == "neutral") then "skipping"
-                   else "fail" end)') || { say "cannot read Actions runs"; exit 10; }
+                   else "fail" end) + "|" + (.name | gsub("[\r\n]"; "\u0001"))') || { say "cannot read Actions runs"; exit 10; }
   buckets=$(printf '%s' "$required_workflows" | while IFS= read -r wf; do
     [ -n "$wf" ] || continue
-    mine=$(printf '%s\n' "$runs" | awk -F'|' -v w="$wf" '$1 == w { print $2 }')
+    mine=$(printf '%s\n' "$runs" | named "$wf")
     if [ -z "$mine" ]; then echo missing
     elif ! printf '%s\n' "$mine" | grep -qvx skipping; then echo "skipped or neutral, not passed: $wf"
     else printf '%s\n' "$mine"; fi
@@ -131,7 +138,7 @@ elif denied; then
   printf '%s\n' "$buckets" | grep -qx fail && { say "a required workflow failed"; exit 6; }
   printf '%s\n' "$buckets" | grep '^skipped or neutral' >&2 && exit 13
   if printf '%s\n' "$buckets" | grep -qx missing; then
-    if [ -n "$runs" ] && ! printf '%s\n' "$runs" | grep -q '|pending$'; then
+    if [ -n "$runs" ] && ! printf '%s\n' "$runs" | grep -q '^pending|'; then
       say "a required workflow never ran on $head although every other run finished; check its name and triggers"; exit 11
     fi
     say "a required workflow has no run on $head yet; wait and retry"; exit 5
@@ -144,7 +151,7 @@ skipped=$(printf '%s\n' "$all" | sed -n 's/^skipping|//p' | paste -s -d , -)
 [ -z "$skipped" ] || say "skipped checks: $skipped"
 while IFS= read -r name; do
   [ -n "$name" ] || continue
-  mine=$(printf '%s\n' "$all" | NAME=$name awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["NAME"] { print substr($0, 1, i - 1) }')
+  mine=$(printf '%s\n' "$all" | named "$name")
   case "$nl$mine$nl" in
     *"${nl}fail$nl"*|*"${nl}cancel$nl"*) say "required check failed: $name"; exit 6 ;;
     *"${nl}pending$nl"*) say "required check pending: $name; wait and retry"; exit 5 ;;
@@ -155,17 +162,25 @@ while IFS= read -r name; do
 done <<EOF
 $required_checks
 EOF
-if [ -z "$buckets" ]; then
-  [ "$allow_no_checks" -eq 1 ] || { say "no checks reported for PR $pr"; exit 7; }
+echo "$buckets" | grep -Eq '^fail(\||$)' && { say "checks failed"; exit 6; }
+echo "$buckets" | grep -Eq '^cancel(\||$)' && { say "checks cancelled"; exit 6; }
+echo "$buckets" | grep -Eq '^pending(\||$)' && { say "checks pending; wait and retry"; exit 5; }
+# Named before any question to the user: a check that failed is not the same as one that never ran.
+others=$(printf '%s\n' "$all" | awk '/^(fail|cancel|pending)\|/ { i = index($0, "|"); print substr($0, i + 1) " (" substr($0, 1, i - 1) ")" }' | paste -s -d , - | sed 's/),/), /g')
+[ -z "$others" ] || say "other checks not passed: $others"
+# Skipped jobs satisfy the host, but when nothing passed, nothing tested this head.
+passed=$(printf '%s\n%s\n' "$all" "$buckets" | grep -Ec '^pass(\||$)')
+[ "$passed" -gt 0 ] || ! printf '%s\n' "$all" | grep -q '^pending|' || { say "nothing passed yet and checks are pending; wait and retry"; exit 5; }
+if [ "$passed" -eq 0 ] && [ "$allow_untested" -eq 0 ]; then
+  if [ "$allow_no_checks" -eq 0 ]; then
+    [ -n "$buckets" ] || { say "no checks reported for PR $pr"; exit 7; }
+    say "no check passed on this head, every one that counts was skipped: find out why, or ask the user whether it may merge untested (--allow-untested only on their yes, in this conversation)"; exit 13
+  fi
   signs=$(ci_signs) || { say "cannot tell whether the project has CI: $(cut -c1-200 "$err" | head -n 1)"; exit 10; }
   unnamed=$(printf '%s\n' "$signs" | LC_ALL=C sort -u | while IFS= read -r sign; do
     [ -z "$sign" ] || [[ "$nl$not_pr_ci" == *"$nl$sign$nl"* ]] || printf '%s\n' "$sign"
   done)
   [ -z "$unnamed" ] || { say "--allow-no-checks, but the host shows signs of CI. Ask the user whether any of these checks pull requests:$nl$unnamed"; exit 12; }
-else
-  echo "$buckets" | grep -Eq '^fail(\||$)' && { say "checks failed"; exit 6; }
-  echo "$buckets" | grep -Eq '^cancel(\||$)' && { say "checks cancelled"; exit 6; }
-  echo "$buckets" | grep -Eq '^pending(\||$)' && { say "checks pending; wait and retry"; exit 5; }
 fi
 
 case $review in

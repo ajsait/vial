@@ -44,6 +44,7 @@ def run(t: Section) -> None:
     def instant(value):
         return datetime.strptime(value, '%Y-%m-%dT%H:%M:%S%z')
 
+    sections(t)
     minutes = Counter()
     for (a, state, _), (b, _, _) in zip(events(), events()[1:]):
         minutes[state] += (instant(b) - instant(a)).total_seconds() / 60
@@ -287,6 +288,31 @@ def run(t: Section) -> None:
     res = t.run(['bash', script, 'set', str(rec2), 'in-progress', 'Started'], cwd=str(other))
     t.expect(res.rc == 0 and '\nbranch: none\nas-of-commit: none\n' in rec2.read_text(),
              'fields: an unregistered repository never fills them', rec2.read_text()[:200])
+    # A record from before the first commit gets its commit at the next status change on that branch.
+    fresh = Path(t.path('fresh'))
+    t.run(['git', 'init', '-q', '-b', 'main', str(fresh)])
+    fproj = Path(t.path('vault4', 'fresh'))
+    (fproj / 'tasks').mkdir(parents=True)
+    first_rec = fproj / 'tasks' / 'first.md'
+    t.run(['bash', script, 'create', str(first_rec), 'in-progress', 'Started'], cwd=str(fresh))
+    begun = first_rec.read_text()
+    git('commit', '-q', '--allow-empty', '-m', 'first', cwd=fresh)
+    froot = git('rev-parse', 'HEAD', cwd=fresh).out.strip()
+    fgit = t.run(['git', '-C', str(fresh), 'rev-parse', '--path-format=absolute', '--git-common-dir']).out.strip()
+    (fproj / 'CONTEXT.md').write_text('---\nrepo: ' + fgit + '\nrepo-root: ' + froot + '\n---\n# fresh\n')
+    res = t.run(['bash', script, 'set', str(first_rec), 'in-progress', 'Skeleton committed'], cwd=str(fresh))
+    t.expect('\nbranch: main\nas-of-commit: none\n' in begun and '\nbranch: main\nas-of-commit: ' + froot[:7] in first_rec.read_text(),
+             'fields: a record from before the first commit gets it at the next status change', res.err + first_rec.read_text()[:200])
+    # The recorded commit is gone (squash merge, then a fresh clone): the registered repository still refreshes, another one says so.
+    lost = '\nbranch: old\nas-of-commit: deadbee\n'
+    stale = proj / 'tasks' / 'stale.md'
+    stale.write_text('---' + lost + 'status: paused\n---\n# Stale\n')
+    res = t.run(['bash', script, 'set', str(stale), 'in-progress', 'Resumed'], cwd=str(other))
+    t.expect(res.rc == 0 and lost in stale.read_text() and 'deadbee' in res.err and 'not refreshed' in res.err,
+             'fields: a recorded commit this repository lacks is left alone, and said', res.err)
+    res = t.run(['bash', script, 'set', str(stale), 'paused', 'Waiting'], cwd=str(repo))
+    t.expect(res.rc == 0 and '\nbranch: feature\nas-of-commit: ' + head in stale.read_text() and 'not refreshed' not in res.err,
+             'fields: a lost commit is replaced from the registered repository', res.err + stale.read_text()[:200])
     # Review regressions: a half-filled record is not overwritten; an unclosed or relative registration does not count.
     half = proj / 'tasks' / 'half.md'
     half.write_text('---\nstatus: pending\nbranch: topic/x\nas-of-commit: none\n---\n# Half\n')
@@ -323,6 +349,12 @@ def run(t: Section) -> None:
     t.run(['bash', script, 'set', str(blk), 'paused', 'User pause'], cwd=str(vault))
     t.expect(sec(blk.read_text(), 'Blockers') == '- Needs de/ja texts from localisation', 'blockers: a pause keeps them')
     t.run(['bash', script, 'set', str(blk), 'blocked', 'Still waiting'], cwd=str(vault))
+    again = t.run(['bash', script, 'set', str(blk), 'blocked', 'Needs sign-off'], cwd=str(vault))
+    t.expect(again.rc == 0 and 'already blocked' in again.err and 'under Blockers' in again.err and 'sign-off' not in blk.read_text(),
+             'blockers: a new reason on a blocked task is not dropped silently', again.err)
+    blk.write_text(blk.read_text().replace('status: blocked', 'status:  blocked '))
+    loose = t.run(['bash', script, 'set', str(blk), 'blocked', 'Needs sign-off'], cwd=str(vault))
+    t.expect(loose.rc == 0 and 'already blocked' in loose.err and not list(blk.parent.glob('*lock*')), 'blockers: said for a loosely written status too', loose.err)
     t.run(['bash', script, 'set', str(blk), 'in-progress', 'Texts arrived'], cwd=str(vault))
     text = blk.read_text()
     t.expect(sec(text, 'Blockers') == '- Needs de/ja texts from localisation\n- Still waiting' and '\nstatus: in-progress\n' in text,
@@ -425,3 +457,121 @@ def run(t: Section) -> None:
         res = t.run(['bash', script, 'pr', str(pf), 'https://github.com/o/r/pull/42'], cwd=str(vault))
     t.expect(res.rc == 0 and '```text\nPR: https://github.com/o/r/pull/42\n```\n' in pf.read_text() and pf.read_text().count('PR: [#42]') == 1,
              'pr: a PR line inside a code block stays in place', res.err + pf.read_text())
+
+
+SECTIONED = """---
+status: in-progress
+branch: none
+as-of-commit: none
+updated: x
+---
+# T
+
+## Objective
+
+Do it: `status: done` is text here.
+
+```
+## Evidence
+```
+
+## Evidence
+
+| Check | Result | Commit |
+|---|---|---|
+| old | pass | abc |
+
+## Next action
+
+Old step
+over two lines
+
+## Blockers
+
+None.
+
+## Status history
+
+- 2026-01-01T00:00:00+0000 in-progress — Started
+"""
+
+
+def sections(t: Section) -> None:
+    """set writes findings, decisions, evidence and the next action where they belong, in the call that changes the status."""
+    script = t.root + '/skills/vial-task/scripts/record.sh'
+    rec = Path(t.path('sections', 'tasks', 'a.md'))
+    rec.parent.mkdir(parents=True)
+
+    def put(*args, text=None):
+        if text is not None:
+            rec.write_text(text)
+        return t.run(['bash', script, 'set', str(rec), *args], cwd=t.path('sections'))
+
+    odd = "- Root cause: `a` & 'b' \\n %s $HOME \\1 *x*"
+    got = put('done', 'Verified', '--finding', odd, '--decision', '- Keep both', '--evidence', '- tests: 4 OK (abc)\n- old code: fails', '--next', 'None.', text=SECTIONED)
+    text = rec.read_text()
+    heads = re.findall(r'^## (.+)$', text, re.M)
+    t.expect(got.rc == 0 and heads == ['Objective', 'Evidence', 'Findings', 'Decisions', 'Evidence', 'Next action', 'Blockers', 'Status history'],
+             'sections: missing ones are added in the template order, a heading in a code block is text', (got.err, heads))
+    t.expect('## Findings\n\n' + odd + '\n\n## Decisions\n\n- Keep both\n\n## Evidence\n\n| Check' in text
+             and '| old | pass | abc |\n\n- tests: 4 OK (abc)\n- old code: fails\n\n## Next action\n\nNone.\n\n## Blockers' in text,
+             'sections: values verbatim; evidence after what is there; the next action replaced', text)
+    t.expect('\nstatus: done\n' in text.split('# T')[0], 'sections: the status changes in the same call', text[:120])
+    t.expect(text.rstrip().endswith('done — Verified') and 'Old step' not in text and '```\n## Evidence\n```' in text, 'sections: the history stays last, and nothing else is touched', text[-200:])
+    before = rec.read_text()
+    shut = put('done', 'Again', '--next', 'More')
+    t.expect(shut.rc != 0 and 'closed task' in shut.err and rec.read_text() == before, 'sections: a closed record takes nothing', shut.err)
+    first = put('in-progress', 'Checkpoint', '--finding', '- one', text=SECTIONED)
+    again = put('in-progress', 'Checkpoint', '--finding', '- two', '--next', 'Then this')
+    text = rec.read_text()
+    t.expect(first.rc == again.rc == 0 and '## Findings\n\n- one\n- two\n\n' in text and text.count('## Findings') == 1 and '\nThen this\n' in text
+             and text.count('in-progress — ') == 1, 'sections: a checkpoint adds to the same section and no history line', text)
+    stuck = put('blocked', 'No access', '--evidence', '- check: NOT RUN', '--next', 'Ask Kim', text=SECTIONED)
+    text = rec.read_text()
+    t.expect(stuck.rc == 0 and '## Blockers\n\n- No access\n' in text and '- check: NOT RUN' in text and 'Ask Kim' in text, 'sections: with a blocker too', text[-400:])
+    bare = put('in-progress', 'Go', '--evidence', '- x', '--next', 'y', text='---\nstatus: pending\nupdated: x\n---\n# T\n\nBody.\n')
+    text = rec.read_text()
+    t.expect(bare.rc == 0 and re.findall(r'^## (.+)$', text, re.M) == ['Evidence', 'Next action', 'Status history'], 'sections: an older record without any gets them', text)
+    for name, args, needle in (('an unknown option', ['--title', 'x'], 'set FILE'), ('an option twice', ['--next', 'a', '--next', 'b'], 'twice'), ('an empty value', ['--finding', ' '], 'needs a value'),
+                               ('a missing value', ['--finding', '--next'], 'needs a value'), ('a heading', ['--finding', '- a\n## Next action\nx'], 'without #'),
+                               ('a code fence', ['--evidence', '```\nx'], 'code fences'), ('a control character', ['--next', 'a\x1b[31m'], 'control characters')):
+        r = put('in-progress', 'x', *args, text=SECTIONED)
+        t.expect(r.rc != 0 and needle in r.err and rec.read_text() == SECTIONED and not list(rec.parent.glob('*lock*')), 'sections: refuses ' + name + ', changing nothing', r.err)
+    broken = SECTIONED.replace('## Evidence\n```\n', '## Evidence\n')
+    r = put('in-progress', 'x', '--next', 'y', text=broken)
+    t.expect(r.rc != 0 and 'unclosed code block' in r.err and rec.read_text() == broken, 'sections: refuses an unclosed code block', r.err)
+    # Replacing the next action takes only its own text; older records keep everything else.
+    odd = SECTIONED.replace('over two lines\n', 'over two lines\n\n  ## Decisions\n\n- Must stay\n').replace('## Evidence\n\n|', '## Evidence (abc123)\n\n|') + '\n## Notes\n\nKeep me\n'
+    r = put('in-progress', 'x', '--next', 'New step', '--evidence', '- more', text=odd)
+    text = rec.read_text()
+    t.expect(r.rc == 0 and '- Must stay' in text and 'Keep me' in text and 'Old step' not in text and text.count('## Next action') == 1
+             and text.count('New step') == 1 and text.index('- more') < text.index('## Next action\n\nNew step\n') < text.index('  ## Decisions') < text.index('## Status history'), 'sections: only the old next action goes', text)
+    # An indented heading is a section too, for adding as for replacing.
+    put('in-progress', 'x', '--evidence', '- mine', '--decision', '- d', text=SECTIONED.replace('| old | pass | abc |\n', '| old | pass | abc |\n\n  ## Decisions\n\n- Must stay\n'))
+    text = rec.read_text()
+    t.expect('| old | pass | abc |\n\n- mine\n\n  ## Decisions\n\n- Must stay\n- d\n\n## Next action' in text and text.count('Decisions') == 1, 'sections: an indented heading counts as one', text)
+    # A name that appears first inside a code block is not the section.
+    fenced = SECTIONED.replace('## Evidence\n```', '## Findings\n```')
+    put('in-progress', 'x', '--finding', '- real', text=fenced)
+    text = rec.read_text()
+    t.expect('```\n## Findings\n```\n\n## Findings\n\n- real\n\n## Evidence' in text, 'sections: a heading in a code block is not the section', text)
+    # A request that carries the record's own headings must not lose them later.
+    new = rec.parent / 'b.md'
+    made = lambda text: t.run(['bash', script, 'create', str(new), 'in-progress', 'Go', '--objective', text], cwd=t.path('sections'))  # noqa: E731
+    bad = made('Do this:\n\n## Next action\n\nKeep the API')
+    t.expect(bad.rc != 0 and '###' in bad.err and not new.exists(), "sections: create refuses the record's own headings in a value", bad.err)
+    good = made('Do this:\n\n### Next action\n\nKeep the API\n\n## Rollout')
+    t.expect(good.rc == 0 and '### Next action\n\nKeep the API\n\n## Rollout' in new.read_text(), 'sections: other headings are kept', good.err)
+    quiet = t.run(['bash', script, 'set', str(new), 'in-progress', 'x', '--finding', '- f'], cwd=t.path('sections'))
+    loud = t.run(['bash', script, 'set', str(new), 'in-progress', 'x'], cwd=t.path('sections'))
+    t.expect('already in progress' not in quiet.err and 'already in progress' in loud.err, 'sections: a checkpoint is no second session', (quiet.err, loud.err))
+    for line in ('---', '==='):
+        r = put('in-progress', 'x', '--next', 'New step', text=SECTIONED.replace('Old step', f'Old step\n\nHandoff notes\n{line}\nMust stay too'))
+        text = rec.read_text()
+        t.expect(r.rc == 0 and 'Old step' not in text and f'New step\n\nHandoff notes\n{line}\nMust stay too' in text,
+                 f'sections: an underlined heading ({line}) under the old next action is kept with its text', text)
+    two = SECTIONED.replace('Do it:', 'Do it.\n\n## Next action\n\nKeep the API\n\nAlso:')
+    r = put('in-progress', 'x', '--next', 'y', text=two)
+    t.expect(r.rc != 0 and 'two Next action' in r.err and rec.read_text() == two, 'sections: two next actions are refused, nothing lost', r.err)
+    r = put('in-progress', 'x', '--finding', '- f', text=two)
+    t.expect(r.rc == 0 and 'Keep the API' in rec.read_text(), 'sections: a finding can still be added there', r.err)

@@ -30,8 +30,6 @@ def run(t: Section) -> None:
     t.expect(first.rc == again.rc == 0 and original == registered == snap(existing),
              "onboard: registration and reruns leave existing project instructions alone", first.out + again.out)
     before = snap(ov)
-    check_instructions(t, onb)
-    t.expect(snap(ov) == before, 'onboard: inspection does not change registration')
     r = t.bash(onb, ov, shop)
     t.expect(r.rc == 0 and has(r.out, f"^already onboarded: {ov}/shop-app$") and snap(ov) == before, "onboard: rerun is a no-op",
              f"rc={r.rc} {r.out}", fail_name="onboard: rerun")
@@ -64,77 +62,3 @@ def run(t: Section) -> None:
     t.expect(rc == 7 and not os.path.exists(f"{ov}/locked-repo") and os.path.isdir(f"{ov}/.onboard.lock"),
              "onboard: refuses while another onboarding holds the lock (exit 7)", f"rc={rc}", fail_name="onboard: lock")
     os.rmdir(f"{ov}/.onboard.lock")
-
-
-def check_instructions(t: Section, script: str) -> None:
-    """Inspect from a subdirectory, including both sides of an incomplete pair."""
-    agents, claude = 'AGENTS.md', 'CLAUDE.md'
-    local, nested = 'CLAUDE.local.md', '.claude/CLAUDE.md'
-    cases = [
-        ('create-both', {}),
-        ('create-both', {claude: 'Keep my notes.'}),
-        ('create-agents', {claude: '@AGENTS.md\n'}),
-        ('add-import', {agents: 'Test with make.'}),
-        ('add-import', {agents: '', claude: 'See AGENTS.md. Example: `@AGENTS.md`'}),
-        ('add-import', {agents: '', claude: '```md\n@AGENTS.md\n```\n'}),
-        ('ready', {agents: 'Notes', claude: '```md\nexample\n````\n@AGENTS.md\n'}),
-        ('add-import', {agents: '', local: 'Personal notes.'}),
-        ('ready', {agents: '', claude: 'See @./AGENTS.md\r\n'}),
-        ('ready', {agents: '', nested: '@../AGENTS.md'}),
-        ('ready', {agents: '', local: '@AGENTS.md'}),
-        ('conflict', {agents: '@CLAUDE.md'}),
-        ('conflict', {agents: '', claude: 'binary\x00content'}),
-        ('conflict', {agents: '', claude: '    @AGENTS.md'}),
-        ('conflict', {agents: '', claude: '(@AGENTS.md)'}),
-        ('conflict', {'.claude': 'not a directory'}),
-        ('conflict', {'.claude/rules/sub/team.md': '@../../../AGENTS.md'}),
-        ('conflict', {'.claude/rules': Path('missing')}),
-        ('conflict', {'agents.md': 'wrong case'}),
-        ('conflict', {'.Claude/CLAUDE.md': 'wrong directory case'}),
-        ('conflict', {'.claude/Claude.md': 'wrong file case'}),
-        ('conflict', {claude: 'note\r@elsewhere.md'}),
-        ('conflict', {claude: '```\n    ```\n'}),
-        ('conflict', {agents: 'Notes', claude: '```js`\n@AGENTS.md\n```\n'}),
-        ('conflict', {agents: '', claude: '@other.md'}),
-        ('conflict', {agents: '', claude: '```\n@AGENTS.md'}),
-        ('conflict', {agents: '', nested: '@AGENTS.md'}),
-        ('conflict', {agents: '', claude: '@AGENTS.md\n@./AGENTS.md'}),
-    ]
-    for path in (agents, claude, local, nested, '.claude'):
-        cases.append(('conflict', {path: Path('missing')}))
-    for source, target in ((agents, claude), (claude, agents)):
-        cases.append(('conflict', {source: Path(target), target: 'Keep me.'}))
-    cases.append(('conflict', {'.claude': Path('sub')}))
-    for i, (state, files) in enumerate(cases):
-        repo = t.init(t.path(f'check instructions {i}'))
-        sub = Path(repo, 'sub')
-        sub.mkdir()
-        for name, value in files.items():
-            path = Path(repo, name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(value, Path):
-                path.symlink_to(value)
-            else:
-                path.write_text(value)
-        before = snap(repo)
-        result = t.bash(script, 'inspect-instructions', cwd=str(sub))
-        again = t.bash(script, 'inspect-instructions', repo)
-        if state == 'ready' or state == 'create-agents':
-            source = next(name for name in files if name != agents)
-            t.expect(f'import: {source}' in result.out.splitlines(),
-                     f'onboard: reports import source {source}', result.out)
-        rc = 2 if state == 'conflict' else 0
-        t.expect(all(r.rc == rc and r.out.splitlines()[:1] == [state] for r in (result, again))
-                 and before == snap(repo), f'onboard: read-only {state} for {files}',
-                 f'rc={result.rc} {result.out} / {again.out}')
-    repo = t.init(t.path('shared inode'))
-    Path(repo, agents).write_text('Shared text')
-    os.link(Path(repo, agents), Path(repo, claude))
-    result = t.bash(script, 'inspect-instructions', repo)
-    t.expect(result.rc == 2 and result.out.startswith('conflict'),
-             'onboard: appending an import would also edit the hard-linked source', result.out)
-    Path(repo, agents).rename(Path(repo, 'other.md'))
-    result = t.bash(script, 'inspect-instructions', repo)
-    t.expect(result.rc == 2, 'onboard: appending would edit an unrelated hard link', result.out)
-    t.expect(t.bash(script, 'inspect-instructions', t.tmp).rc == 3,
-             'onboard: inspection outside a checkout fails closed')

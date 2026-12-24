@@ -71,6 +71,16 @@ def run(t: Section) -> None:
     t.expect(r.rc == 0 and os.stat(spec).st_mode & 0o777 == 0o664, "spec revise: the spec keeps its permissions", (r.err, oct(os.stat(spec).st_mode)))
     p = project("status")
     spec = f"{p}/specs/{NAME}"
+    built = project("implemented", SPEC.replace("status: approved", "status: implemented"))
+    bspec = f"{built}/specs/{NAME}"
+    kept = apply(draft(bspec, NEXT.replace("status: approved", "status: implemented")))
+    t.expect(kept.rc == 1 and "still says implemented" in kept.err and "revision: 2" in read(bspec) and archived(built) == [],
+             "spec revise: a new revision cannot start out implemented; nothing written", kept.err)
+    twice = apply(draft(bspec, NEXT.replace("status: approved", "status: implemented\nstatus: implemented")))
+    t.expect(twice.rc == 1 and "exactly one status" in twice.err and archived(built) == [], "spec revise: a repeated status is refused", twice.err)
+    moved = apply(draft(bspec))
+    t.expect(moved.rc == 0 and read(bspec) == NEXT and "status: implemented" in read(f"{built}/specs/archive/SPEC-003-late-fees.r2.md"),
+             "spec revise: an implemented spec is revised to approved, its old revision archived as it was", moved.err)
     r = apply(draft(spec, NEXT.replace("status: approved", "status: draft")))
     t.expect(r.rc == 0 and "status: draft" in read(spec),
              "spec revise: the draft's status is kept as written (the script never sets or infers approval)", r.err)

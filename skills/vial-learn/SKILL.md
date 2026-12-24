@@ -1,6 +1,6 @@
 ---
 name: vial-learn
-description: Turn a verified lesson from real work into durable, correctly scoped knowledge in the Agent Vault, correct knowledge that evidence contradicts, and stage proposed changes to Vial's own skills or workflow for approval. Use when the user corrects you or states a lasting convention or preference, when you verify something non-obvious that would be expensive to rediscover, when you fix a defect that escaped earlier checks, when a stored lesson turns out wrong, or when, in real work, one of Vial's own instructions misled you, cost real time or missed a failure, or the project had to work around something Vial lacks, or when the user asks to review or tidy up the Agent Vault's knowledge.
+description: Save a verified lesson, convention or preference in the Agent Vault, correct one that proved wrong, or stage a change to Vial itself for approval. Use when the user corrects you or states a lasting convention or preference, when you verify something non-obvious that would be expensive to rediscover, when you fix a defect that escaped earlier checks, when a stored lesson turns out wrong, when one of Vial's own instructions misled you or cost real time or the project had to work around something Vial lacks, or when the user asks to review the Agent Vault's knowledge.
 ---
 
 # Learn

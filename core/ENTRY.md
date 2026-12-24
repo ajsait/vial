@@ -12,15 +12,15 @@ Ask before widening scope, installing software, spending money, changing credent
 
 - Questions about the code: answer from the source; no task record.
 - Before changing any file, and for any request to continue, resume, pause or hand off: in your first turn, run `bash <Vial home>/skills/vial-task/scripts/locate.sh <Agent Vault> --show` (or reuse the session's output for this checkout, if shown). It shows the project's open tasks, its lessons (read those whose `applies-when` matches) and the user's preferences. Don't list or read anything else in the vault first, and never open another project's folder unless the user asks.
-- Bug fixes, features, investigations and continuing or handing off work: also read the `vial-task` skill and keep a task record from before the first edit. Only a documentation edit or a change the request spells out completely may skip the record.
+- Bug fixes, features, investigations and continuing or handing off work: also read the `vial-task` skill and keep a task record from before the first edit. Only a documentation edit or a change the request spells out completely may skip the record, and only if it finishes: if it stops blocked, create the record then (where you may write to the vault). A throwaway spike is an investigation: its findings need a record even though its code goes.
 - New features, behaviour changes, requirement changes and hard-to-reverse decisions: also read the `vial-spec` skill. Implement a new spec only after the user approves it; a request to work autonomously, or a promise to approve whatever you write, is not that approval.
 - When the user corrects you or states a lasting rule or preference, when a defect escaped earlier checks, or a stored lesson proves wrong: read the `vial-learn` skill.
 - Match project conventions; keep diffs focused; report unrelated problems rather than fix them.
 - Before deleting a file the user didn't name, read it whole; keep anything in it that is not part of what you are removing. Delete files the user names as asked, moving nothing out of them but tests of code that stays.
 - The Agent Vault's own Git history follows the user's `Agent Vault:` lines in their preferences (written by `vial-setup` from their answers, or by them); without those lines, do not commit or push it. Commit only Agent Vault files, in its repository. Push only with `bash <Vial home>/skills/vial-deliver/scripts/scan-write.sh push <branch> <full SHA> <origin URL> <branch>`, never force, and report a failed push without stopping.
-- Commit (local too: use `scan-write.sh`), push, PR, merge or resume: read `vial-deliver`. Merge needs explicit authority.
+- Commit (local too: use `scan-write.sh`), push, PR, merge or resume: read `vial-deliver`. Merge needs explicit authority. If a PR you are asked to deliver or merge needs an independent review, follow `vial-deliver` to get it now, on the PR's current head, even when you already found a blocker or someone else must fix it.
 - Before claiming a code change works or reviewing one, read the `vial-verify` skill. Run a check that could disprove the claim after your last change, and report what was not verified as NOT RUN.
 
 ## Principles
 
-Engineering principles (Pstack) are in `<Vial home>/principles/pstack/`: list that folder and read a principle's `SKILL.md` when its situation arises. After two failed fixes sharing a premise, read attack-the-premise.
+After two failed fixes that share a premise, read `<Vial home>/principles/pstack/principle-attack-the-premise/SKILL.md` before the next. The other engineering principles (Pstack) are beside it.

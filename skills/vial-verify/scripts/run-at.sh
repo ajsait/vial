@@ -12,8 +12,8 @@
 #
 # Examples:
 #   run-at.sh HEAD --with tests -- python3 -m unittest discover -s tests       # new tests vs old code
-#   cp cart/checkout.py /tmp/broken.py   # then break /tmp/broken.py
-#   run-at.sh --worktree --replace cart/checkout.py /tmp/broken.py -- python3 -m unittest discover -s tests
+#   d=$(mktemp -d) && cp cart/checkout.py "$d/"   # then break "$d/checkout.py"
+#   run-at.sh --worktree --replace cart/checkout.py "$d/checkout.py" -- python3 -m unittest discover -s tests
 #
 # Exit status: the command's, or 64 usage error, 65 unknown revision, 66 patch did not apply,
 # 67 the working tree changed during the run, 70 internal error. The guard compares state
@@ -96,19 +96,34 @@ links_escaping() {
     case $dir/ in "$tmp_real"/*) ;; *) echo "$l" ;; esac
   done
 }
-if [ "$base" = "--worktree" ]; then
-  failed=$(printf '%s\n' "$files" | while IFS= read -r f; do
+# copy_listed <folder/ or "">: copies the listed files below it into the copy; prints what could not be copied.
+copy_listed() {
+  printf '%s\n' "$files" | while IFS= read -r f; do
+    case $f in "$1"*) ;; *) continue ;; esac
     if [ -z "$f" ] || { [ ! -e "$top/$f" ] && [ ! -L "$top/$f" ]; }; then continue; fi
     # Submodules and nested repositories are not part of this repository's files.
     if [ -d "$top/$f" ] && [ ! -L "$top/$f" ]; then continue; fi
     # Symbolic links are copied only when they stay inside the repository.
     if [ -L "$top/$f" ] && escapes "$f" "$(readlink "$top/$f")"; then echo "$f (link points outside the repository)"; continue; fi
     { mkdir -p "$(dirname "$tmp/$f")" && cp -P -p "$top/$f" "$tmp/$f"; } || echo "$f"
-  done)
+  done
+}
+listed_below() { printf '%s\n' "$files" | while IFS= read -r f; do case $f in "$1"*) echo y; break ;; esac; done | grep -q y; }
+if [ "$base" = "--worktree" ]; then
+  failed=$(copy_listed "")
   [ -z "$failed" ] || { echo "error: could not copy: $failed" >&2; exit 70; }
 else
   git -C "$top" rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "error: unknown revision: $base" >&2; exit 65; }
-  git -C "$top" archive "$base" | tar -x -C "$tmp" || { echo "error: could not export $base" >&2; exit 70; }
+  # Not git archive: it leaves out export-ignore files and rewrites export-subst ones. A private index, with no hooks run.
+  # -f: on a Mac's usual disk, two names that differ only in case are one file; the later one stands, as in any checkout.
+  index=$(mktemp -d "${TMPDIR:-/tmp}/vial-run-at-index.XXXXXX") && index=$(cd "$index" && pwd -P) || exit 70
+  exported=0
+  # With the copy as its working tree, Git reads that revision's own attributes, not the live checkout's.
+  (cd "$tmp" && GIT_INDEX_FILE=$index/index && GIT_DIR=$(git -C "$top" rev-parse --absolute-git-dir) && GIT_WORK_TREE=$tmp_real &&
+    export GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE && at() { git -c core.hooksPath=/dev/null -c core.sparseCheckout=false "$@"; } &&
+    at read-tree "$base" && at checkout-index -q -f -a) || exported=$?
+  rm -rf "$index"
+  [ "$exported" -eq 0 ] || { echo "error: could not export $base" >&2; exit 70; }
 fi
 
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do
@@ -118,9 +133,20 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
       inside "$2"; no_links "$tmp" "$prefix$2"
       src="$top/$prefix$2"
       [ -e "$src" ] || { echo "error: no such path in working tree: $2" >&2; exit 64; }
-      rm -rf "${tmp:?}/$prefix$2"
-      mkdir -p "$(dirname "$tmp/$prefix$2")"
-      cp -R "$src" "$tmp/$prefix$2" || { echo "error: could not copy $2" >&2; exit 70; } ;;
+      path=$prefix$2 sub=''
+      if [ -d "$src" ] && [ ! -L "$src" ]; then
+        no_links "$top" "$path"   # else the copy would change another path than the one named
+        sub=$(cd "$src" && pwd -P); path=${sub#"$top"}; path=${path#/} sub=$path/
+        [ -n "$path" ] || { echo "error: --with takes a path below the root; use --worktree for the whole working tree" >&2; exit 64; }
+      fi
+      rm -rf "${tmp:?}/$path"
+      mkdir -p "$(dirname "$tmp/$path")"
+      # A folder comes as Git lists it, without ignored files; an ignored folder named itself comes whole.
+      if [ -n "$sub" ] && { listed_below "$sub" || ! git -C "$top" check-ignore -q "$path"; }; then
+        failed=$(copy_listed "$sub")
+        [ -z "$failed" ] || { echo "error: could not copy: $failed" >&2; exit 70; }
+        [ -e "$tmp/$path" ] || { echo "error: Git lists no files in $2 (all ignored, or a submodule or nested repository); name the ones the check needs" >&2; exit 64; }
+      else cp -R "$src" "$tmp/$path" || { echo "error: could not copy $2" >&2; exit 70; }; fi ;;
     --replace)
       [ $# -ge 3 ] || usage
       case $3 in /*) file=$3 ;; *) file=$here/$3 ;; esac

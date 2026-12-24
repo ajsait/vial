@@ -122,12 +122,14 @@ def run(t: Section) -> None:
         folder = t.path("pi-" + kind.replace(" ", "-"))
         shutil.copytree(os.path.join(t.root, "pi"), folder + "/pi"), os.makedirs(folder + "/hooks")
         if body is None:
-            shutil.copy(script, folder + "/hooks")
+            # The real script, which also counts its starts.
+            head, rest = open(script).read().split("\n", 1)
+            write(folder + "/hooks/command-check.sh", head + '\n[ -z "${CHECK_CALLS-}" ] || printf x >> "$CHECK_CALLS"\n' + rest)
         elif body:
             stub(folder + "/hooks/command-check.sh", body)
         if kind == "off":
             write(folder + "/config/vial/command-checks", "off\n")
         write(repo + "/a.txt", kind)
         r = t.run(["node", os.path.join(t.root, "tests/fixtures/pi-command-check.mjs"), folder + "/pi/command-check.ts", repo, kind],
-                  env={"XDG_CONFIG_HOME": folder + "/config"}, merge=True)
+                  env={"XDG_CONFIG_HOME": folder + "/config", "CHECK_CALLS": folder + "/calls"}, merge=True)
         t.expect(r.rc == 0, f"command check: the Pi extension, script {kind}" + ("" if kind == "works" else ": commands and results are untouched"), r.out)

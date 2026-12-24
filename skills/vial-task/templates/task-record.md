@@ -16,9 +16,6 @@ updated: {{YYYY-MM-DD HH:MM}}
 
 ## Evidence
 
-| Check | Result | Commit |
-|---|---|---|
-
 ## Next action
 
 {{One concrete step a fresh session can take without guessing.}}

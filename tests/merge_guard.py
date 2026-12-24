@@ -31,9 +31,9 @@ def run(t: Section) -> None:
         pr.update(pr_fields or {})
         if ci and "host" in ci:
             pr["url"] = pr["url"].replace("github.com", ci["host"])
-        scenario = dict(required=[{"name": f"r{i}", "bucket": b} for i, b in enumerate(required)],
+        scenario = {**dict(required=[{"name": f"r{i}", "bucket": b} for i, b in enumerate(required)],
                         all=[{"name": f"c{i}", "bucket": b} for i, b in enumerate(checks)],
-                        runs=[dict(r, headSha=head) for r in runs or []], merge=merge, track_origin=False, **(ci or {}))
+                        runs=[dict(r, headSha=head) for r in runs or []], merge=merge, track_origin=False), **(ci or {})}
         if denied or broken:
             scenario["checks_error"] = "denied" if denied else "broken"
         st = host.write_state(t.path(f"case{n[0]}"), [pr], **scenario)
@@ -147,6 +147,31 @@ def run(t: Section) -> None:
     # Named checks must have passed; other skipped checks are listed and do not stop the merge.
     guard("a skipped check is listed, and does not stop the merge", 0, OK_VIEW, [], ["pass", "skipping"], "merged", says="skipped checks: c1")
     guard("so is one that the host does not require", 0, OK_VIEW, ["pass"], ["pass", "skipping"], "merged", says="skipped checks: c1")
+    guard("every check was skipped", 13, OK_VIEW, [], ["skipping", "skipping"], "merged", says="no check passed on this head")
+    guard("every required check was skipped and no other passed", 13, OK_VIEW, ["skipping"], ["skipping"], "merged", says="no check passed on this head")
+    guard("every check was skipped, on the user's yes", 0, OK_VIEW, [], ["skipping"], "merged", "--allow-untested", says="skipped checks: c0")
+    guard("nothing passed and another check failed: said before the question", 13, OK_VIEW, ["skipping"], ["skipping", "fail"], "merged", says="other checks not passed: c1 (fail)")
+    guard("no check ran, on the user's yes", 0, OK_VIEW, [], [], "merged", "--allow-untested")
+    guard("no check ran, although the project has CI, on the user's yes", 0, OK_VIEW, [], [], "merged", "--allow-untested", ci={"workflows": {host.BASE: ["ci.yml"]}})
+    guard("the yes to merge untested does not replace a named check", 13, OK_VIEW, [], [], "merged", "--allow-untested", "--require-check", "ci")
+    guard("the yes for skipped checks does not cover a failed one", 6, OK_VIEW, [], ["skipping", "fail"], "merged", "--allow-untested")
+    guard("every check was skipped but one is pending", 5, OK_VIEW, [], ["skipping", "pending"], "merged")
+    guard("every required check was skipped and another is pending", 5, OK_VIEW, ["skipping"], ["skipping", "pending"], "merged")
+    guard("a skipped required check beside another that passed is listed", 0, OK_VIEW, ["skipping"], ["skipping", "pass"], "merged", says="skipped checks: c0")
+    guard("a failed optional check is named", 0, OK_VIEW, ["pass"], ["pass", "fail", "pending"], "merged", says="other checks not passed: c1 (fail), c2 (pending)")
+    flow_ci = {"workflows": {host.BASE: ["ci.yml"]}}
+    guard("every check was skipped in a project without CI", 0, OK_VIEW, [], ["skipping"], "merged", "--allow-no-checks")
+    guard("every check was skipped and a workflow nobody answered for", 12, OK_VIEW, [], ["skipping"], "merged", "--allow-no-checks", ci=flow_ci, says=".github/workflows/ci.yml")
+    guard("every check was skipped and the workflow was answered for", 0, OK_VIEW, [], ["skipping"], "merged", "--allow-no-checks",
+          "--not-pr-ci", ".github/workflows/ci.yml", ci=flow_ci)
+    for break_ in ("\n", "\r"):
+        guard("a name with a line break is not the name with a space", 13, OK_VIEW, [], [], "merged", "--require-check", "build test",
+              ci={"all": [{"name": "build" + break_ + "test", "bucket": "pass"}]}, says="absent, not passed: build test")
+        guard("nor two checks", 13, OK_VIEW, [], [], "merged", "--require-check", "ci",
+              ci={"all": [{"name": "x" + break_ + "pass|ci", "bucket": "pass"}]}, says="absent, not passed: ci")
+    guard("the yes for skipped checks does not cover one still running", 5, OK_VIEW, ["skipping"], ["skipping", "pending"], "merged", "--allow-untested")
+    odd = [{"name": "ci|pass", "status": "completed", "conclusion": "failure"}, {"name": "x\npass|ci", "status": "completed", "conclusion": "failure"}]
+    guard("checks unreadable: another workflow's name is not a result", 11, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True, runs=odd)
     need = ("--require-check", "c0", "--require-check", "c1")
     guard("named checks passed", 0, OK_VIEW, [], ["pass", "pass", "skipping"], "merged", *need)
     guard("a named check was skipped", 13, OK_VIEW, [], ["pass", "skipping"], "merged", *need, says="not passed: c1")
@@ -190,3 +215,13 @@ def run(t: Section) -> None:
                input="created from stdin\n").rc
     saved = [p["body"] for p in json.load(open(st))["prs"]]
     t.expect(rc == 0 and saved == ["created from stdin\n"], "simulated gh: pr create -F - reads standard input", f"rc={rc} bodies={saved}")
+
+    # The simulated host's answers about main's protection, as the direct-push cases need them.
+    gh = os.path.join(host_bin, "gh")
+    for rules, out, err in ((None, "", "unsupported"), ([], "[]", ""), ("plan", "Upgrade to GitHub Pro", "Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"),
+                            ("denied", "not accessible", "Resource not accessible by personal access token (HTTP 403)")):
+        st = host.write_state(t.path(f"rules-{rules or ('none' if rules is None else 'empty')}"), [], **({} if rules is None else {"branch_rules": rules}))
+        r = t.run([gh, "api", "repos/example/rehearsal/rules/branches/main"], env={"FAKE_GH_STATE": st})
+        p = t.run([gh, "api", "repos/example/rehearsal/branches/main", "--jq", ".protected"], env={"FAKE_GH_STATE": st})
+        t.expect((r.rc == 0) == (err == "") and out in r.out and err in r.err and (p.out.strip() == "false") == (rules is not None),
+                 f"simulated host: branch rules {rules}", (r.rc, r.out, r.err, p.out))
