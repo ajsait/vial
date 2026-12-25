@@ -5,13 +5,15 @@ import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const script = join(dirname(dirname(realpathSync(fileURLToPath(import.meta.url)))), "hooks", "command-check.sh");
+const loadedFrom = dirname(dirname(realpathSync(fileURLToPath(import.meta.url))));
+// After an update vial.ts knows the current folder; the one loaded from may be gone.
+const script = () => join((globalThis as any)[Symbol.for("vial.home")] ?? loadedFrom, "hooks", "command-check.sh");
 
 function check(name: string, event: any, ctx: any): any {
   try {
     if (event.toolName !== "bash" || !(name === "PreToolUse" ? /push|merge|stash/ : /stash/).test(event.input.command)) return {};   // afterwards only a stash matters
     const input = JSON.stringify({ hook_event_name: name, tool_use_id: event.toolCallId, cwd: ctx.cwd, tool_input: { command: event.input.command } });
-    const { status, stdout } = spawnSync("bash", [script], { input, encoding: "utf8", timeout: 3000 });
+    const { status, stdout } = spawnSync("bash", [script()], { input, encoding: "utf8", timeout: 3000 });
     return status === 0 ? JSON.parse(stdout).hookSpecificOutput ?? {} : {};
   } catch {
     return {};

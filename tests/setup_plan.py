@@ -176,8 +176,8 @@ def run(t: Section) -> None:
              "vial-setup: with automatic pushes and a second remote, status warns and a plan refuses", both + plan.out)
     t.git(av1, "remote", "remove", "backup")
     write(prefs, before)
-    t.expect(f"git -C {av1} remote add origin <address>" in none and "remote rename" not in none,
-             "vial-setup: with automatic pushes and no remote at all, status says to add one", none)
+    t.expect("run setup again, which can create its private backup" in none and "remote rename" not in none and "remote add" not in none,
+             "vial-setup: with automatic pushes and no remote at all, status names setup's backup", none)
     t.expect(has(warned, "^warning  automatic pushes need a remote called origin") and fix in warned and fixed[0].rc == 0 and "remote called origin" not in fixed[1],
              "vial-setup: status warns of automatic pushes without origin, and its command fixes it", warned + fixed[1])
     r2 = s.st(s1, "plan", "--autocommit", "yes", "--autopush", "yes")

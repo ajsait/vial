@@ -3,6 +3,7 @@ import assert from "node:assert";
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 const [file, cwd, kind] = process.argv.slice(2);
+if (process.env.UPDATED_HOME) globalThis[Symbol.for("vial.home")] = process.env.UPDATED_HOME;   // as pi/vial.ts leaves it after an update
 const on = {};
 (await import(file)).default({ on: (name, handler) => { on[name] = handler; } });
 const call = (command, toolName = "bash") => on.tool_call({ toolName, toolCallId: "call|1", input: { command } }, { cwd });

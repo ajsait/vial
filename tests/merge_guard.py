@@ -1,12 +1,13 @@
 """Deliver: merge-guard.sh against the simulated host (tests/fake_host), which applies the guard's own jq expressions."""
 import json
 import os
+import re
 import shutil
 from typing import List, Optional
 
 from tests.fake_host import state as host
 
-from .harness import Section
+from .harness import Section, read, stub
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 OK_VIEW = f"OPEN|{SHA}|false|MERGEABLE|APPROVED"
@@ -22,7 +23,8 @@ def run(t: Section) -> None:
 
     def guard(name: str, want: int, view: str, required: List[str], checks: List[str], merge: str, *args: str,
               denied: bool = False, broken: bool = False, runs: Optional[list] = None, expect: str = SHA,
-              merge_args: Optional[List[str]] = None, ci: Optional[dict] = None, pr_fields: Optional[dict] = None, says: str = "") -> None:
+              merge_args: Optional[List[str]] = None, ci: Optional[dict] = None, pr_fields: Optional[dict] = None, says: str = "",
+              base: Optional[str] = "main") -> None:
         """Run the guard on PR 7 with the PR as view says (state|head|draft|mergeable|review) and these check buckets."""
         n[0] += 1
         state, head, draft, mergeable, review = view.split("|")
@@ -37,7 +39,8 @@ def run(t: Section) -> None:
         if denied or broken:
             scenario["checks_error"] = "denied" if denied else "broken"
         st = host.write_state(t.path(f"case{n[0]}"), [pr], **scenario)
-        r = t.bash(mg, "7", expect, *args, env={"FAKE_GH_STATE": st}, path=[host_bin])
+        named = [] if base is None else ["--base", base]
+        r = t.bash(mg, "7", expect, *named, *args, env={"FAKE_GH_STATE": st}, path=[host_bin])
         rc = r.rc
         calls = [json.loads(line) for line in open(st + ".log")] if os.path.exists(st + ".log") else []
         merges = [c for c in calls if c[:2] == ["pr", "merge"]]
@@ -60,6 +63,14 @@ def run(t: Section) -> None:
     guard("merges when all conditions hold", 0, OK_VIEW, ["pass", "pass"], [], "merged")
     guard("merges with no review requirement", 0, f"OPEN|{SHA}|false|MERGEABLE|", ["pass"], [], "merged")
     guard("head moved", 3, "OPEN|ffff456789abcdef0123456789abcdef01234567|false|MERGEABLE|APPROVED", ["pass"], [], "merged")
+    # The user approved a merge into one branch; GitHub retargets a stacked PR when its parent's branch goes.
+    guard("the PR now targets another branch", 14, OK_VIEW, ["pass"], [], "merged", base="release", says="PR 7 targets main, not release")
+    guard("branch names are compared exactly", 14, OK_VIEW, ["pass"], [], "merged", pr_fields={"baseRefName": "main2"}, says="targets main2, not main")
+    guard("a target named by the caller other than main", 0, OK_VIEW, ["pass"], [], "merged", pr_fields={"baseRefName": "release/1.x"}, base="release/1.x")
+    guard("no target named", 2, OK_VIEW, ["pass"], [], "merged", base=None, says="--base")
+    guard("an empty target", 2, OK_VIEW, ["pass"], [], "merged", base="")
+    guard("retargeted while the guard read the checks", 14, OK_VIEW, ["pass"], [], "merged", ci={"retarget_after_checks": "release"}, says="targets release, not main")
+    guard("retargeted while it merged", 9, OK_VIEW, ["pass"], [], "merged", ci={"retarget": "release"}, says="into release, not main")
     guard("short SHA prefix refused", 2, OK_VIEW, ["pass"], [], "merged", expect="0123456")
     guard("closed PR", 4, f"CLOSED|{SHA}|false|MERGEABLE|APPROVED", ["pass"], [], "merged")
     guard("draft PR", 4, f"OPEN|{SHA}|true|MERGEABLE|APPROVED", ["pass"], [], "merged")
@@ -128,6 +139,13 @@ def run(t: Section) -> None:
     guard("merge command rejected", 9, OK_VIEW, ["pass"], [], "error")
     guard("checks unreadable, no required workflows named", 10, OK_VIEW, [], [], "merged", denied=True, runs=ok_run)
     guard("checks unreadable: required Actions run passed", 0, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True, runs=ok_run)
+    guard("checks readable: a workflow named as required is not ignored", 10, OK_VIEW, ["pass"], [], "merged", "--actions-required", "deploy")
+    # A PR given by its address: the checkout's repository can hold the same commit and workflow.
+    guard("checks unreadable: the runs of the PR's own repository count, not the checkout's", 6, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True,
+          runs=ok_run + [dict(failed_run[0], repo="other/project")], pr_fields={"url": "https://github.com/other/project/pull/7"})
+    guard("checks unreadable: more than 20 runs on one commit", 0, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True,
+          runs=[dict(ok_run[0], name=f"w{i}") for i in range(25)] + ok_run)
+    guard("an empty workflow name", 2, OK_VIEW, [], [], "merged", "--actions-required", "", denied=True, runs=ok_run)
     guard("checks unreadable: required run pending", 5, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True, runs=pending_run)
     guard("checks unreadable: required run failed", 6, OK_VIEW, [], [], "merged", "--actions-required", "ci", denied=True, runs=failed_run)
     guard("checks unreadable: similarly named run does not count (never ran)", 11, OK_VIEW, [], [], "merged", "--actions-required", "ci",
@@ -225,3 +243,29 @@ def run(t: Section) -> None:
         p = t.run([gh, "api", "repos/example/rehearsal/branches/main", "--jq", ".protected"], env={"FAKE_GH_STATE": st})
         t.expect((r.rc == 0) == (err == "") and out in r.out and err in r.err and (p.out.strip() == "false") == (rules is not None),
                  f"simulated host: branch rules {rules}", (r.rc, r.out, r.err, p.out))
+    wait_for_merge(t)
+
+
+def wait_for_merge(t: Section) -> None:
+    """The loop that vial-deliver gives for waiting on the user's own merge, as written, in the shells that agents use."""
+    text = read(os.path.join(t.root, "skills", "vial-deliver", "SKILL.md"))
+    loops = [x for x in re.findall(r"`([^`]+)`", text) if x.startswith("end=$((SECONDS")]
+    if not t.expect(len(loops) == 1, "vial-deliver: one loop that waits for the user's merge", str(len(loops))):
+        return
+    bin_ = t.path("wait-bin")
+    stub(bin_ + "/sleep", "exit 0\n")
+    stub(bin_ + "/gh", 'n=$(cat "$ANSWERS.n" 2>/dev/null || echo 1); echo $((n + 1)) > "$ANSWERS.n"; sed -n "${n}p" "$ANSWERS"\n')
+    mine = loops[0].replace("|APPROVED", "")
+    for shell in ("bash", "zsh"):
+        if not shutil.which(shell):
+            continue
+        for name, loop, states, want in (
+                ("goes on when somebody approves", loops[0], ["OPEN REVIEW_REQUIRED main a ", "OPEN APPROVED main a ", "MERGED APPROVED main a b"], "MERGED APPROVED main a b"),
+                ("ends at the approval when the agent is to merge", mine, ["OPEN REVIEW_REQUIRED main a ", "OPEN APPROVED main a ", "MERGED APPROVED main a b"], "OPEN APPROVED main a"),
+                ("ends when changes are requested", loops[0], ["OPEN REVIEW_REQUIRED main a ", "OPEN CHANGES_REQUESTED main a ", "MERGED"], "OPEN CHANGES_REQUESTED main a"),
+                ("ends when the pull request is closed", loops[0], ["OPEN APPROVED main a ", "CLOSED APPROVED main a "], "CLOSED APPROVED main a")):
+            answers = t.path(f"wait-{shell}-{name.replace(' ', '-')}")
+            with open(answers, "w") as f:
+                f.write("\n".join(states) + "\n")
+            r = t.run([shell, "-c", loop.replace("<pr>", "7")], env={"ANSWERS": answers}, path=[bin_])
+            t.expect(r.out.strip() == want, f"vial-deliver: the wait for the user's merge {name} ({shell})", r.out + r.err)

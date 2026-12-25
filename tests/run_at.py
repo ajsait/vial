@@ -182,6 +182,7 @@ def overlays(t: Section, runat: str) -> None:
     got = t.bash(runat, "HEAD", "--with", "tests", "--", "sh", "-c", "find tests ! -type d | sort; readlink tests/link.txt", cwd=r)
     t.expect(got.rc == 0 and got.out.splitlines() == ["tests/link.txt", "tests/old.txt", "tests/sub dir/new.txt", "old.txt"],
              "run-at: --with a folder copies what Git lists: no ignored or deleted file, links as links", (got.rc, got.out, got.err[-200:]))
+    t.expect("left out 1 ignored file in tests" in got.err, "run-at: --with a folder says what it left out", got.err[-300:])
     for form in ("tests/", "./tests"):
         got = t.bash(runat, "HEAD", "--with", form, "--", "sh", "-c", "cat 'tests/sub dir/new.txt'; ls tests/env.local", cwd=r)
         t.expect(got.rc != 0 and got.out == "new", f"run-at: --with {form} copies what Git lists too", (got.rc, got.out, got.err[-200:]))

@@ -2,7 +2,7 @@
 
 This guide takes you from nothing to a first task, and covers updates, rollback, per-project use and removal. Vial installs as each agent's own plugin or package (ADR-0007); a one-time setup skill does the rest and shows every change before making it.
 
-> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. From GitHub, right after 1.1.0 was published: a new install, the update from 1.0.0 and uninstalling, on Pi and Claude Code. 1.2.0 is checked the same way right after it is published. Not yet verified: rolling back to an earlier release from GitHub, hosted backup and the iCloud check in section 11.
+> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. From GitHub, right after 1.2.0 was published: a new install, the update from 1.1.0 and uninstalling, on Pi and Claude Code. Not yet verified: rolling back to an earlier release from GitHub, a backup to GitHub over HTTPS (over SSH it was tried once by hand) and the iCloud check in section 11.
 
 ## 1. Before you start
 
@@ -12,7 +12,7 @@ This guide takes you from nothing to a first task, and covers updates, rollback,
 - **For pull requests and merging on GitHub:** `gh` (logged in with `gh auth login`).
 - **Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks)** (tested with 8.30.1). Vial installs none of these.
 
-If Gitleaks is installed, Vial scans once before each commit (the staged changes) and each push (the outgoing commits). It works as Gitleaks normally does: on changed lines, with your project's own settings, ignore file and allow comments. If it finds something, nothing is written and the agent asks you whether it is fake; only after your yes does it add an allow note. The note covers that rule on that line, not the value: a different value put there later passes too, so the agent is told to ask again when a staged change alters the value on an allowed line, whoever made it. The scan catches common mistakes and is not a guarantee: it does not look inside binary files, archives or Git LFS content. If Gitleaks is not installed or cannot run, the commit or push goes ahead, and the agent tells you that it was not scanned. If your project requires a scan before publishing, the agent checks first that Gitleaks runs, and stops if it does not; a scan that breaks halfway does not stop the push. Your project's own Git hooks run as usual.
+If Gitleaks is installed, Vial scans once before each commit (the staged changes) and each push (the outgoing commits). Two things go without a scan: the two files with which setup starts a new Agent Vault, and a tag, which goes on a commit that is already on the host. The scan works as Gitleaks normally does: on changed lines, with your project's own settings, ignore file and allow comments. If it finds something, nothing is written and the agent asks you whether it is fake; only after your yes does it add an allow note. The note covers that rule on that line, not the value: a different value put there later passes too, so the agent is told to ask again when a staged change alters the value on an allowed line, whoever made it. The scan catches common mistakes and is not a guarantee: it does not look inside binary files, archives or Git LFS content. If Gitleaks is not installed or cannot run, the commit or push goes ahead, and the agent tells you that it was not scanned. If your project requires a scan before publishing, the agent tells the script so, and nothing is pushed when the scan cannot run or breaks halfway. Your project's own Git hooks run as usual.
 
 ## 2. Install in each agent you use
 
@@ -26,14 +26,14 @@ claude plugin install vial@vial
 **Codex** (preview; support is planned for a later version)
 
 ```sh
-codex plugin marketplace add ajsait/vial --ref v1.2.0
+codex plugin marketplace add ajsait/vial --ref v1.3.0
 codex plugin add vial@vial
 ```
 
 **Pi**
 
 ```sh
-pi install git:github.com/ajsait/vial@v1.2.0
+pi install git:github.com/ajsait/vial@v1.3.0
 ```
 
 Installing in one agent does not affect the others; install in each one you use.
@@ -46,15 +46,16 @@ Start any of your agents and run the setup skill:
 |---|---|---|
 | `/vial:vial-setup` | `$vial-setup` | `/skill:vial-setup` |
 
-It asks a few questions, one at a time, with a recommended answer you can accept in a word. When something is already set up, the recommendation is to keep it:
+It asks a few questions, one at a time, with a recommended answer you can accept in a word. When something is already set up, the recommendation is to keep it, except for automatic commits and pushes when you have or want a private backup:
 
 | Question | Recommended | What it means |
 |---|---|---|
 | Which agents to set up | the agents installed | Codex gets its block; Claude Code and Codex get permission to write the Agent Vault; Pi needs nothing more |
 | Where the Agent Vault lives | `~/Documents/AgentVault` | The Markdown folder where Vial keeps task records, lessons, specs and your preferences. An existing folder is adopted, never overwritten. If the folder is synced by iCloud, it warns you: Git repositories there can be damaged by sync |
-| Make it a Git repository | yes | A history of every note, and easy backup |
-| Agents commit Agent Vault changes automatically | no | If yes, agents commit their Agent Vault changes (never your projects') |
-| Agents push those commits automatically | no | Only offered when the Agent Vault has its own remote called `origin` ([section 6](#6-backing-up-the-agent-vault)). Agents push only there, and only if it is the only remote, never by force, and a failed push never blocks your work |
+| Make it a Git repository | yes | A history of the notes that are committed, and easy backup |
+| Back it up to a private GitHub repository | yes | Without it the notes are only on this computer. Needs `gh`, signed in; asked when the Agent Vault has no remote ([section 6](#6-backing-up-the-agent-vault)) |
+| Agents commit Agent Vault changes automatically | yes with a private backup, otherwise no | If yes, agents commit their Agent Vault changes (never your projects'). Notes that nobody commits are in no backup |
+| Agents push those commits automatically | yes | Without it the backup stays as it is until you push. Only offered when the Agent Vault has its own remote called `origin` ([section 6](#6-backing-up-the-agent-vault)). Agents push only there, only if it is the only remote and GitHub says that it is private (or it is a plain folder, where you decide who can read it), never by force, and a failed push never blocks your work |
 
 Then it shows the exact steps and waits for your yes. The end state:
 
@@ -84,9 +85,9 @@ Claude Code reads `AGENTS.md` by itself since version 2.1.277, but only while th
 
 **Work as usual.** Ask for a bug fix, a feature, a review. Vial keeps a task record as it goes, so you can stop at any time and a new session continues: just say "continue the work". The record shows when work was queued, started, blocked, paused, resumed or finished, with reasons. Time in progress is elapsed time, not hours worked. Older records keep their gaps. A linked pull request identifies the work, not its current approval or check status. Before claiming something works Vial runs the checks on the exact code and tells you what it did not check.
 
-**Delivering.** Ask it to open a pull request, or to merge once checks pass. A small change the request spells out completely, needing no independent review, needs no task record when it stops at a pull request: the pull request holds its state. Vial merges only with your explicit say-so, through a guard that confirms the exact commit and the checks. For risky changes (money, security, permissions, data migrations, deletions, broad refactors) it first gets an independent review from a fresh session that did not write the code; the first time, it asks which reviewer to use and suggests one from the tools you have. It pushes straight to your default branch only if you ask for that yourself and all of these hold: the branch is unprotected and no rules apply to it (a private repository on GitHub's free plan cannot have any), nothing requires a pull request, checks or a review, nothing deploys on that push (or you said it may), the change does not need a review (or you waived it), the tests pass on the exact commit, and the secret scan, if it can run, finds nothing. It replaces commits you have already pushed (to reword or squash them) only on its own task branch and only after asking you each time.
+**Delivering.** Ask it to open a pull request, or to merge once checks pass. A small change the request spells out completely, needing no independent review, needs no task record when it stops at a pull request: the pull request holds its state. Vial merges only with your explicit say-so, through a guard that confirms the exact commit and the checks. If you ask only for the merge and something stops it (a failed check, a conflict, a review finding), the agent says so, suggests a repair and asks before it changes the pull request; ask it to fix or deliver the change if you want that done as well. For risky changes (money, security, permissions, data migrations, deletions, broad refactors) it first gets an independent review from a fresh session that did not write the code; the first time, it asks which reviewer to use and suggests one from the tools you have. It pushes straight to your default branch only if you ask for that yourself and all of these hold: the branch is unprotected and no rules apply to it (a private repository on GitHub's free plan cannot have any), nothing requires a pull request, checks or a review, nothing deploys on that push (or you said it may), the change does not need a review (or you waived it), the tests pass on the exact commit, and the secret scan, if it can run, finds nothing. It replaces commits you have already pushed (to reword or squash them) only on its own task branch and only after asking you each time.
 
-**If you're the only code owner.** Suppose `main` requires code-owner approval and you're the only code owner for the files you're changing. You can open a pull request, but you can't approve your own. That approval remains mandatory, so Vial won't merge the pull request, even if you own the repository and all checks pass. Vial's independent review doesn't count as GitHub approval. A `CODEOWNERS` entry alone tells you who owns a path, not whether approval is required.
+**If you're the only code owner.** Suppose `main` requires code-owner approval and you're the only code owner for the files you're changing. You can open a pull request, but you can't approve your own. That approval remains mandatory, so Vial won't merge the pull request, even if you own the repository and all checks pass. Vial's independent review doesn't count as GitHub approval. A `CODEOWNERS` entry alone tells you who owns a path, not whether approval is required. The agent tells you so as soon as the pull request is open and notes it for the project, so that next time it says it before it starts. If you asked for something after the merge, such as a release tag, it waits about 30 minutes for the merge and goes on after it; if you merge later, tell it.
 
 **Command checks.** On Pi and Claude Code, Vial stops one kind of shell command before it runs, because it can hide a problem: a test piped into a filter such as `tail` and then `&&` a push or merge, where a failed test would be pushed too. The agent sees why, and a safe form. After a command, the agent gets a note if a `git stash` entry the command made is still there. The checks read the command's text and the list of stash entries, not what the command printed, and send nothing. They recognise common ways of writing these commands, not all, and can be wrong; when they cannot read a command, it runs. To turn all of this off, put the word `off` in `~/.config/vial/command-checks` (`mkdir -p ~/.config/vial && echo off > ~/.config/vial/command-checks`); delete the file to turn it on again.
 
@@ -102,38 +103,25 @@ Claude Code reads `AGENTS.md` by itself since version 2.1.277, but only while th
 
 ## 6. Backing up the Agent Vault
 
-If the Agent Vault is a Git repository, commit when you like, scanning the staged notes for secrets first (gitleaks here, or your own scanner); if the scan finds something, take it out of the notes before committing (the examples use the default location; use yours if you chose another):
+If the Agent Vault is a Git repository, commit when you like, scanning the staged notes for secrets first (gitleaks here, or your own scanner); if the scan finds something, take it out of the notes before committing (the examples use the default location; use yours if you chose another; without gitleaks leave its part out):
 
 ```sh
 cd ~/Documents/AgentVault && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] && git add -A && gitleaks git --staged --redact --no-banner && git commit -m "notes"
 ```
 
-To back it up off your machine, create a **private** repository (it holds notes about your projects, including their folder paths). The commands below stop at the first step that fails: they check that the folder is the Agent Vault's own repository (not a project inside it or around it) and that the GitHub repository is private, add it as a separate `backup` remote (so an existing remote is never reused) and check that it pushes only there (Git settings can rewrite a remote's address), scan, then push:
+**To back it up off your machine,** run the setup skill and say yes to the backup question (it needs the GitHub CLI, `gh`, signed in). Setup shows the name of the repository first. After your yes, a script creates it as **private** on GitHub, or uses an existing one that is private and empty, connects it as the Agent Vault's `origin`, scans the notes and their history if Gitleaks is installed, pushes, and checks that they arrived. If anything is not as it should be, it stops before sending your notes and takes the connection out again; if the connection breaks while it sends them, it says that the result is not known and how to finish. It never deletes a repository. You can also run it yourself: `bash <Vial's folder>/skills/vial-setup/scripts/backup.sh <you>/agent-vault`.
 
-```sh
-cd ~/Documents/AgentVault && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] \
-  && [ "$(gh repo view github.com/<you>/agent-vault --json visibility -q .visibility)" = PRIVATE ] \
-  && git remote add backup git@github.com:<you>/agent-vault.git \
-  && [ "$(git remote get-url --push --all backup)" = git@github.com:<you>/agent-vault.git ] \
-  && gitleaks git . && git push -u backup HEAD    # or your own scanner: push only if it finds nothing
-```
+The setup status then says whether the repository is private, how many commits have not been pushed yet, and how many files are not committed and so in no backup.
 
-For later backups, run the same checks, also check that the `backup` remote still pushes only to that repository, then push to it by name rather than with plain `git push`, whose destination your Git settings can change:
+**Later backups.** The backup holds only what is committed and pushed. Say yes to automatic commits and pushes in setup, or do both yourself: look at the setup status first, which says where the notes go and whether that is still private, commit as above, then `git -C ~/Documents/AgentVault push origin HEAD`. An agent's push first asks GitHub whether the repository is still private. If it is not, or if GitHub does not answer (offline, `gh` signed out), nothing is pushed: the notes stay committed on your computer and the agent tells you. The same goes for a remote on another host, where Vial cannot tell who can read it: push there yourself.
 
-```sh
-cd ~/Documents/AgentVault && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] \
-  && [ "$(gh repo view github.com/<you>/agent-vault --json visibility -q .visibility)" = PRIVATE ] \
-  && [ "$(git remote get-url --push --all backup)" = git@github.com:<you>/agent-vault.git ] \
-  && gitleaks git . && git push backup HEAD
-```
-
-**To let agents push it for you,** the private repository must be the Agent Vault's only remote and be called `origin`: use `origin` instead of `backup` in the commands above, and make the first push yourself with them. With a second remote Vial pushes nothing, because it cannot tell which one is private. Then run the setup skill and say yes to automatic pushes. If your Agent Vault already has a remote with another name (the guide for 1.0.0 called it `backup`), automatic pushes stop until you rename it: `git -C ~/Documents/AgentVault remote rename backup origin`. If it also has another remote called `origin`, remove or rename that one first. The setup status says what is wrong.
+The private repository must be the Agent Vault's only remote and be called `origin`; with a second remote agents push nothing. If yours has another name (the guide for 1.0.0 called it `backup`), rename it: `git -C ~/Documents/AgentVault remote rename backup origin`. The setup status says what is wrong.
 
 To restore, clone that private repository into a **new, empty folder**. Check that the notes and latest commit are the ones you expect. Run the setup skill, choose the restored folder as the Agent Vault and keep its Git history and preferences. If the old location is still recorded, review the permission changes before agreeing. Check the location in the final status. Start a fresh session in your project and ask where the work stands before making changes. Keep the old folder until you have verified the restore.
 
 ## 7. Updates and rollback
 
-Pi and Codex install a specific version (a tag such as `v1.2.0`), so updating is always your choice; Claude Code installs the latest release from Vial's marketplace and updates only when you ask:
+Pi and Codex install a specific version (a tag such as `v1.3.0`), so updating is always your choice; Claude Code installs the latest release from Vial's marketplace and updates only when you ask:
 
 | Agent | Update to a newer version | Roll back |
 |---|---|---|
@@ -143,16 +131,16 @@ Pi and Codex install a specific version (a tag such as `v1.2.0`), so updating is
 
 Your Agent Vault and settings are untouched by updates. Codex's block in `AGENTS.md` does not depend on the version, so it needs no change.
 
-**Pi sessions already open.** Finish the current run and quit Pi before updating, moving or removing Vial. Restart Pi afterwards. If you already switched versions, use `/reload` between runs or restart Pi. An older session may still point at the old files, even if it shows no warning.
+**Pi sessions already open.** Update between two runs, not while the agent is working. From its next run on, an open session uses the new version and shows one notice; the agent is told to read Vial's skills again. `/reload` also loads skills that the update added, and Vial's Pi extension itself. This works from the first update after the version that introduced it; a session that still runs an older version says that the installation changed and needs one `/reload`. If the new version is in another folder than the one in your Pi settings, skills are switched off in Pi, or a linked folder was switched before the session's first message, an open session may not find it: use `/reload`. Quit Pi before you move or remove Vial. Claude Code sessions keep their version until you restart them.
 
-If Pi reports that Vial is unavailable, run `pi list` in the project. For a moved local package, check that the listed path points to the installation you intended. If `pi/vial.ts` or `core/ENTRY.md` is missing or unreadable, restore access or reinstall the trusted version using the commands above. For a project install, use `--local` (section 8). If you meant to remove Vial, finish removal (section 9) and restart Pi without it. You don't need to recreate your Agent Vault.
+If Pi reports that Vial is unavailable or damaged, run `pi list` in the project. For a moved local package, check that the listed path points to the installation you intended. If `pi/vial.ts` or `core/ENTRY.md` is missing or unreadable, restore access or reinstall the trusted version using the commands above. For a project install, use `--local` (section 8). If you meant to remove Vial, finish removal (section 9) and restart Pi without it. You don't need to recreate your Agent Vault.
 
 ## 8. Only in some projects
 
 To have Vial on only in chosen projects, install it per project instead of for your user:
 
 - **Claude Code**: inside the project, `claude plugin install vial@vial --scope project`.
-- **Pi**: inside the project, `pi install --local git:github.com/ajsait/vial@v1.2.0`.
+- **Pi**: inside the project, `pi install --local git:github.com/ajsait/vial@v1.3.0`.
 - **Codex** has no per-project install; Vial is on in every Codex project once its block is in `~/.codex/AGENTS.md`.
 
 A per-project install writes the project's own agent settings (`.claude/settings.json`, `.pi/settings.json`); if you commit them, everyone working on the project gets Vial too. To remove it, run inside the project `claude plugin uninstall vial@vial --scope project` or `pi remove --local git:github.com/ajsait/vial`. Per-project installs are not tested yet.

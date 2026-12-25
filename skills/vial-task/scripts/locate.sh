@@ -174,7 +174,7 @@ fi
 echo "project: $project"
 echo "scope: never list or search the vault root or other projects' folders unless the user asks; open other vault files only by the exact paths Vial gives"
 if [ -n "$pending" ]; then
-  echo "identity: record this project's first commit now (same confirmed checkout; no question needed): onboard.sh <vault> --confirm-identity $(basename "$project")"
+  echo "identity: record this project's first commit now (same confirmed checkout; no question needed, but not on a read-only request): onboard.sh <vault> --confirm-identity $(basename "$project")"
 fi
 # The specs and decisions a record refers to, once each: SPEC-<NNN> and ADR-<NNN> IDs (the vial-spec file names) and
 # relative links that resolve into this project's specs/ or decisions/ folder. Never archived revisions, nothing

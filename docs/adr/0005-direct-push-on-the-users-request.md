@@ -22,7 +22,7 @@ Files never grant this. Project policy, repository docs and vault files can only
 
 ## Added 2026-12-23: the first push to an empty repository
 
-An empty repository has no branch to open a pull request against, and the first branch pushed becomes its default. Version 1.0.0 pushed whatever branch it was on; the script of ADR-0014 then refused altogether. Now the agent asks once, and after a yes the script pushes the base branch (`push --first`). Unlike the direct push above, a yes to the agent's own question is enough: there is no protection, check or earlier work to go round. The script checks that the repository is empty before it scans, lets the usual scan start from the first commit, and creates the branch only if it is still not there.
+An empty repository has no branch to open a pull request against, and the first branch pushed becomes its default. Version 1.0.0 pushed whatever branch it was on; the script of ADR-0014 then refused altogether. Now the agent asks once, and after a yes the script pushes the base branch (`push --first`). Only a request to push that branch already counts as the yes; a mention that the repository is new, or a request for a pull request, does not (clarified 2026-12-24, after an agent took a mention for a yes). Unlike the direct push above, a yes to the agent's own question is enough: there is no protection, check or earlier work to go round. The script checks that the repository is empty before it scans, lets the usual scan start from the first commit, and creates the branch only if it is still not there.
 
 ## Added 2026-12-24: private repositories whose GitHub plan has no branch protection
 

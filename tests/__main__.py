@@ -27,7 +27,7 @@ EVALS = ["logs", "agent_sessions", "agent_runner", "engines", "affected", "catal
 SECTIONS = [
     "entry", "skills_format", "locator", "task_history", "lessons", "proposals", "vault_review", "spec_revise", "run_at", "onboard", "onboard_lifecycle", "onboard_identity",
     "merge_guard", "scan_write", *EVALS,
-    "packages", "command_check", "setup_plan", "setup_homes", "setup_edges", "bash32", "release", "privacy",
+    "packages", "command_check", "setup_plan", "setup_homes", "setup_edges", "vault_backup", "bash32", "release", "privacy",
 ]
 TOOLING = dict({n: "evals" for n in EVALS}, release="release")
 # Test modules and fixtures only the TOOLING sections use (left out of an exported product tree with them).

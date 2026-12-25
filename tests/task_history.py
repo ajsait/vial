@@ -533,7 +533,7 @@ def sections(t: Section) -> None:
     text = rec.read_text()
     t.expect(bare.rc == 0 and re.findall(r'^## (.+)$', text, re.M) == ['Evidence', 'Next action', 'Status history'], 'sections: an older record without any gets them', text)
     for name, args, needle in (('an unknown option', ['--title', 'x'], 'set FILE'), ('an option twice', ['--next', 'a', '--next', 'b'], 'twice'), ('an empty value', ['--finding', ' '], 'needs a value'),
-                               ('a missing value', ['--finding', '--next'], 'needs a value'), ('a heading', ['--finding', '- a\n## Next action\nx'], 'without #'),
+                               ('a missing value', ['--finding', '--next'], 'needs a value'), ('two options in one argument', ['--finding --decision', 'x'], 'set FILE'), ('a heading', ['--finding', '- a\n## Next action\nx'], 'without #'),
                                ('a code fence', ['--evidence', '```\nx'], 'code fences'), ('a control character', ['--next', 'a\x1b[31m'], 'control characters')):
         r = put('in-progress', 'x', *args, text=SECTIONED)
         t.expect(r.rc != 0 and needle in r.err and rec.read_text() == SECTIONED and not list(rec.parent.glob('*lock*')), 'sections: refuses ' + name + ', changing nothing', r.err)

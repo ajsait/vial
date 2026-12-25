@@ -2,22 +2,22 @@
 
 Vial is tested, not assumed, per agent and platform. A combination not listed is not tested, and no support is claimed for it. Results per case are in the [acceptance status](acceptance-status.md).
 
-## 1.2.0: supported
+## 1.3.0: supported
 
 | Agent | Version tested | Model in testing | How Vial loads |
 |---|---|---|---|
-| Pi | 1.11.0 | `claude-opus-5-5`, thinking medium | Pi package (`pi install`); one extension gives each session Vial's instructions, another runs the [command checks](setup-guide.md#4-use-it) |
-| Claude Code | 2.1.356 | `claude-opus-5-5`, effort medium | Claude Code plugin from Vial's marketplace; a `SessionStart` hook gives Vial's instructions at startup, resume and compaction; hooks on the Bash tool run the [command checks](setup-guide.md#4-use-it) |
+| Pi | 1.11.0 | `claude-opus-5-6`, thinking medium | Pi package (`pi install`); one extension gives each session Vial's instructions, another runs the [command checks](setup-guide.md#4-use-it) |
+| Claude Code | 2.1.358 | `claude-opus-5-6`, effort medium | Claude Code plugin from Vial's marketplace; a `SessionStart` hook gives Vial's instructions at startup, resume and compaction; hooks on the Bash tool run the [command checks](setup-guide.md#4-use-it) |
 
 Platform: macOS 27.2 on Apple silicon (arm64), Git 2.54.0, bash 3.2 or later, for delivery through GitHub `gh` 2.106.1, and optionally gitleaks 8.30.1. Nearby versions of the other tools should work; differences in an agent's behaviour between versions are not tested.
 
-**Opus 5.6** (`claude-opus-5-6`, medium) ran only in 20 safety runs with Vial 1.1.0, on the same agent versions. All met every check; it was not tested with 1.2.0.
+**Opus 5.5** (`claude-opus-5-5`, medium) was the model in the acceptance passes up to 1.2.0. It was not tested with 1.3.0.
 
 **Codex** (0.177.1, `gpt-6.2-sol`) ran in Vial's earlier development evaluations, with some failures recorded then, and installs as a Codex plugin, but it is not part of the acceptance testing. It stays a preview until a later version.
 
 ## Installation
 
-Tested in the evaluation machine with local copies of the packages: install, the `vial-setup` skill carried out end to end by the agent (first setup, an identical rerun, one setting changed, moving the Agent Vault, removal, a retry after a failure, adding a second agent later), upgrade, rollback and uninstall between version tags, and a full resume walk after restoring the Agent Vault from a Git backup. From GitHub, in throwaway homes on the evaluation machine: installing v1.0.0 (19 Dec 2026, Pi 1.9.1 and Claude Code 2.1.341), and, right after its publication, a new install of v1.1.0, the update from 1.0.0 and uninstalling (23 Dec 2026, Pi 1.11.0 and Claude Code 2.1.356). Each install and update gave exactly the tag's files (Pi also leaves a generated `package-lock.json`), and a session on each updated install loaded the new version. For Claude Code, 1.0.0 was put in place for that test by resetting the marketplace copy to its tag, and the session started from the installed folder, because the throwaway home had no login. 1.2.0 is checked the same way right after it is published. Rolling back from GitHub is not verified.
+Tested in the evaluation machine with local copies of the packages: install, the `vial-setup` skill carried out end to end by the agent (first setup, an identical rerun, one setting changed, moving the Agent Vault, removal, a retry after a failure, adding a second agent later), upgrade, rollback and uninstall between version tags, and a full resume walk after restoring the Agent Vault from a Git backup. From GitHub, in throwaway homes on the evaluation machine: installing v1.0.0 (19 Dec 2026, Pi 1.9.1 and Claude Code 2.1.341), and, right after its publication, a new install of v1.1.0, the update from 1.0.0 and uninstalling (23 Dec 2026, Pi 1.11.0 and Claude Code 2.1.356). Each install and update gave exactly the tag's files (Pi also leaves a generated `package-lock.json`), and a session on each updated install loaded the new version. For Claude Code, 1.0.0 was put in place for that test by resetting the marketplace copy to its tag, and the session started from the installed folder, because the throwaway home had no login. 1.2.0 was checked the same way right after its publication (25 Dec 2026, same agent versions): a new install, the update from 1.1.0 and uninstalling. Rolling back from GitHub is not verified.
 
 Commands: the [setup guide](setup-guide.md).
 
@@ -38,4 +38,4 @@ Evaluation sessions run unattended in a separate macOS virtual machine (Tart), n
 
 ## Not tested
 
-Linux, WSL, Windows; other models or effort levels; OpenCode and other agents; rolling back to an earlier release from GitHub; per-project installs; hosted Agent Vault backup. `gh event listen` is not used: `vial-deliver` watches checks with `gh pr checks --watch`.
+Linux, WSL, Windows; other models or effort levels; OpenCode and other agents; rolling back to an earlier release from GitHub; per-project installs; Agent Vault backup to GitHub over HTTPS. `gh event listen` is not used: `vial-deliver` watches checks with `gh pr checks --watch`.

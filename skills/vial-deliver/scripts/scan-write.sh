@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
 # Commit and push with a best-effort secret scan. Git does the work, with the project's own hooks; Gitleaks, if it is
 # installed, scans once before each write, with the project's own settings. A finding stops the write. A scan that cannot
-# run does not: the script says so. Bash 3.2; run it in the checkout.
+# run does not, unless --require-scan is given: the script says so. Bash 3.2; run it in the checkout.
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
 Usage: scan-write.sh commit BRANCH MESSAGE -- FILE...
-       scan-write.sh push [--first | --replace REMOTE_SHA] BRANCH FULL_SHA ORIGIN_URL BASE
-       scan-write.sh commit-push BRANCH MESSAGE ORIGIN_URL BASE -- FILE...
-       scan-write.sh check-range BRANCH FULL_SHA ORIGIN_URL
+       scan-write.sh push [--require-scan] [--first | --replace REMOTE_SHA] BRANCH FULL_SHA ORIGIN_URL BASE
+       scan-write.sh commit-push [--require-scan] BRANCH MESSAGE ORIGIN_URL BASE -- FILE...
+       scan-write.sh check-range [--require-scan] BRANCH FULL_SHA ORIGIN_URL
 FILE...      exactly the files to commit; anything else staged stops it. Only a merge commit goes without
 --first      the first push to an empty repository: its base branch, which is checked out (after the user's yes)
 --replace    replace the commits on your own task branch, only if the remote is still at REMOTE_SHA (after the user's yes)
+--require-scan  the project or its host requires a secret scan: one that cannot run stops the push
 check-range  before a direct push the user asked for: scans what would go to the default branch, writes nothing
 EOF
   exit 2
 }
 stop() { printf 'Stopped: %s\n' "$1" >&2; exit 1; }
 
-mode=${1-} old='' first='' base='' files=() hooked='' must_scan=''
+mode=${1-} old='' first='' base='' files=() hooked='' must_scan='' to_vault=''
 [ "$#" -gt 0 ] && shift
-if [ "$mode" = push ] && [ "${1-}" = --first ]; then first=1; shift; fi
-if [ "$mode" = push ] && [ "${1-}" = --replace ]; then [ -z "$first" ] || usage;  old=${2-}; [[ $old =~ ^[0-9a-f]{40,64}$ ]] || usage; shift 2; fi
+while :; do
+  case $mode:${1-} in
+    push:--first) [ -z "$old" ] || usage; first=1; shift ;;
+    push:--replace) [ -z "$first" ] || usage; old=${2-}; [[ $old =~ ^[0-9a-f]{40,64}$ ]] || usage; shift 2 ;;
+    commit:--require-scan) usage ;;
+    *:--require-scan) must_scan='the project requires a secret scan before publishing, and it did not run'; shift ;;
+    *) break ;;
+  esac
+done
 case $mode in commit) n=2 ;; push|commit-push) n=4 ;; check-range) n=3 ;; *) usage ;; esac
 [ "$#" -ge "$n" ] || usage
 args=("${@:1:$n}")
@@ -42,6 +50,7 @@ if git rev-parse -q --verify MERGE_HEAD > /dev/null; then merging=1; fi
 template='{{range .}}{{.File}}{{"\t"}}line {{.StartLine}}, rule {{.RuleID}}{{if .Commit}}, commit {{printf "%.7s" .Commit}}{{end}}{{"\n"}}{{end}}'
 scan() {
   local what doing found rc=0 log file rest kept='' binary
+  unscanned=''
   if [ "$1" = staged ]; then what=--staged doing=committed; else what="--log-opts=$*" doing=pushed; fi
   if ! command -v gitleaks > /dev/null; then
     not_scanned 'Gitleaks is not installed'
@@ -73,6 +82,7 @@ scan() {
   printf 'Binary files, not scanned (say so in your reply and the pull request):\n%s\n' "$binary" >&2
 }
 result='Clean range' unscanned=''
+need_scan() { [ -z "$must_scan" ] || [ -z "$unscanned" ] || stop "$must_scan. Nothing was pushed"; }
 not_scanned() { unscanned=1 result='Unscanned range'; printf 'Not scanned for secrets: %s. Say so in your reply and the pull request.\n' "$1" >&2; }
 
 # --- The commit: plain git commit, of the named files only.
@@ -95,17 +105,40 @@ commit() {
 }
 
 # --- The push.
-# The Agent Vault that vial-setup recorded may be pushed to its default branch, if the user's own lines there say so.
-vault_allowed() {
+# Is this the Agent Vault that vial-setup recorded, or another worktree of it?
+shared() { (cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P) 2> /dev/null; }
+in_vault() {
   vault=''
-  local prefs line
   if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/vial/agent-vault" ]; then vault=$(sed -n 1p "${XDG_CONFIG_HOME:-$HOME/.config}/vial/agent-vault"); fi
-  vault=${vault:-$HOME/Documents/AgentVault} prefs=$vault/user/preferences.md
-  [ "$top" -ef "$vault" ] && line=$(grep -E '^- Agent Vault: push (the )?Agent Vault' "$prefs") && ! grep -qi '^- Agent Vault: do not push' "$prefs" || return 1
+  vault=${vault:-$HOME/Documents/AgentVault}
+  [ "$top" -ef "$vault" ] || { [ "$(git -C "$vault" rev-parse --show-toplevel 2> /dev/null)" -ef "$vault" ] && [ "$(shared "$vault")" = "$(shared "$top")" ]; }
+}
+# It may be pushed to its default branch, if the user's own lines there say so.
+vault_allowed() {
+  local prefs=$vault/user/preferences.md line
+  [ -n "$to_vault" ] && line=$(grep -E '^- Agent Vault: push (the )?Agent Vault' "$prefs") && ! grep -qi '^- Agent Vault: do not push' "$prefs" || return 1
   # The 1.0.0 guide put a private backup beside an existing origin, so origin may be somewhere others can read.
   [ "$(git remote)" = origin ] || stop 'the Agent Vault has several remotes, so Vial cannot tell which one is its private backup. Nothing was pushed: ask the user to keep only that one, called origin'
   # Setup's line before 1.1.0 has this condition, and the user agreed to it.
-  [[ $line != *'only after a passing secret scan'* ]] || must_scan=1
+  [[ $line != *'only after a passing secret scan'* ]] || must_scan="the user's line allows pushing the Agent Vault only after a passing secret scan"
+}
+# owner/name of a repository on github.com, or nothing for any other address.
+on_github() { sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://([^/@]*@)?github\.com/)([^/]+/[^/]+)$#\3#p' <<< "$url" | sed 's/\.git$//'; }
+# The notes go only where GitHub says that others cannot read them, or into a plain folder.
+vault_private() {
+  local seen name
+  name=$(on_github)   # empty for another host, so name and address together are then the address alone
+  case $name$url in
+    /*|file://*) ;;
+    "$url") stop "the Agent Vault's remote is not on GitHub, so Vial cannot tell whether it is private. Nothing was pushed; the notes are committed on this computer. The user can push them" ;;
+    *)
+      seen=$(gh api --hostname github.com "repos/$name" --jq .visibility 2> /dev/null) || seen=''
+      case $seen in
+        private) ;;
+        '') stop "GitHub did not say whether the Agent Vault's repository is private (offline, or gh is not signed in). Nothing was pushed; the notes are committed on this computer. Tell the user" ;;
+        *) stop "the Agent Vault's repository on GitHub is $seen, not private. Nothing was pushed; the notes are committed on this computer. Tell the user, who can make it private there" ;;
+      esac ;;
+  esac
 }
 # Asks the remote; sets default (its default branch) and tip (the commit of our branch there, or nothing).
 ask_remote() {
@@ -116,39 +149,51 @@ ask_remote() {
   tip=$(awk -v ref="refs/heads/$branch" 'NF == 2 && $2 == ref { print $1 }' <<< "$refs")
 }
 check_target() {
-  local refs
+  local refs name
+  if in_vault; then to_vault=1; fi
   ask_remote
   if [ -z "$default" ]; then
     refs=$(git ls-remote "$url") || stop 'cannot reach the remote'
     [ -z "$refs" ] || stop "the remote's default branch is not known"
-    [ -n "$first" ] || stop "the remote repository is empty, and the first branch pushed becomes its default. Ask the user; after a yes, push the base branch, $base, with --first"
+    [ -z "$to_vault" ] || stop "the Agent Vault's repository on the host is still empty, and agents do not make its first push. Tell the user: if it is private, git -C $(printf '%q' "$vault") push -u origin HEAD"
+    [ -n "$first" ] || stop "the remote repository is empty, and the first branch pushed becomes its default. Ask the user; after a yes, and only in an onboarded project, push the base branch, $base, with --first"
     [ "$branch" = "$base" ] || stop "the first push is the base branch, $base: check it out"
-    vault_allowed || :
-    [ ! "$top" -ef "$vault" ] || stop "the Agent Vault's first push is the user's own: the setup guide has the checked commands"
     return 0
   fi
   [ -z "$first" ] || stop 'the remote repository is not empty, so --first does not apply'
-  if [ "$branch" = "$default" ] && { [ -n "$old" ] || ! vault_allowed; }; then stop "$branch is the default branch: open a pull request instead"; fi
+  # The Agent Vault has one push only, so that no other route needs the same checks.
+  [ -z "$to_vault" ] || [ "$branch" = "$default" ] || stop "of the Agent Vault only the default branch, $default, may be pushed. Nothing was pushed"
+  if [ -n "$to_vault" ]; then
+    [ -z "$old" ] || stop "commits of the Agent Vault that were pushed are never replaced. Nothing was pushed"
+    vault_allowed || stop "the user's Agent Vault lines do not let agents push it. Nothing was pushed: the user can push it, or turn automatic pushes on with the vial-setup skill"
+  elif [ "$branch" = "$default" ]; then stop "$branch is the default branch: open a pull request instead"; fi
   [ -n "$old" ] || return 0
   [ "$tip" = "$old" ] || stop "$branch on the remote is at ${tip:-no commit}, not $old: look at what changed and ask the user again"
-  case $url in
-    *github.com[:/]*)
-      [ "$(gh api "repos/$(sed -E 's|.*github\.com[:/]||; s|\.git$||' <<< "$url")/branches/$branch" --jq .protected 2> /dev/null)" = false ] ||
-        stop "$branch is protected, or GitHub did not say that it is not" ;;
+  name=$(on_github)   # empty for another host, so name and address together are then the address alone
+  case $name$url in
     /*|file://*) ;;   # a plain folder has no protection
-    *) stop "cannot tell whether $branch is protected on this host" ;;
+    "$url") stop "cannot tell whether $branch is protected on this host" ;;
+    *) [ "$(gh api --hostname github.com "repos/$name/branches/$branch" --jq .protected 2> /dev/null)" = false ] ||
+        stop "$branch is protected, or GitHub did not say that it is not" ;;
   esac
 }
 push() {
-  local lease=()
+  local lease=() to=origin with=()
   [ "$branch" != "$base" ] || [ "$branch" = "$default" ] || [ -n "$first" ] || stop "$branch is the pull request's base"
   [ -z "$old" ] || lease=("--force-with-lease=refs/heads/$branch:$old")
   if [ -n "$first" ]; then
     lease=("--force-with-lease=refs/heads/$branch:")   # only while the branch is not there
     scan "$1"   # all of it: what is known of origin may be from another repository
   else scan "$1" --not --remotes=origin; fi
-  [ -z "$must_scan" ] || [ -z "$unscanned" ] || stop "the user's line allows pushing the Agent Vault only after a passing secret scan. Nothing was pushed"
-  git push -q --no-follow-tags ${lease[@]+"${lease[@]}"} origin "$1:refs/heads/$branch" >&2 || stop 'git push failed; its message is above. Do not force it'
+  need_scan
+  [ "$(git rev-parse -q --verify "refs/heads/$branch")" = "$1" ] || stop "$1 is not at the tip of $branch (another session?). Nothing was pushed"
+  if [ -n "$to_vault" ]; then
+    vault_private
+    # To the address that was just checked, even if origin has been changed since.
+    to=vault with=(-c "remote.vault.url=$url" -c "remote.vault.pushurl=$url" -c 'remote.vault.fetch=+refs/heads/*:refs/remotes/origin/*')
+    [ "$(git ls-remote --get-url "$url")" = "$url" ] || stop "Git's settings on this computer send $url somewhere else. Nothing was pushed"
+  fi
+  git ${with[@]+"${with[@]}"} push -q --no-follow-tags ${lease[@]+"${lease[@]}"} "$to" "$1:refs/heads/$branch" >&2 || stop 'git push failed; its message is above. Do not force it'
   ask_remote
   if [ "$tip" != "$1" ]; then
     git fetch -q "$url" "refs/heads/$branch" && git merge-base --is-ancestor "$1" "$tip" 2> /dev/null ||
@@ -184,10 +229,12 @@ case $mode in
     push "$sha" ;;
   check-range)
     url=${args[2]}
+    ! in_vault || stop 'the Agent Vault is not pushed directly: use push, which checks that its repository is private'
     at_head "${args[1]}"
     ask_remote
     [ "$branch" = "$default" ] || stop "$branch is not the default branch"
     git merge-base --is-ancestor "$tip" "${args[1]}" 2> /dev/null || stop 'the remote has commits that are not here: fetch and merge them first'
     scan "$tip..${args[1]}"
+    need_scan
     printf '%s %s..%s. No write or authorisation.\n' "$result" "$tip" "${args[1]}" ;;
 esac

@@ -45,6 +45,7 @@ def run(t: Section) -> None:
         'shop/tasks/finished.md': task('done', OLD),
         'proposals/old-open.md': f'---\nstatus: proposed\nupdated: {OLD}\n---\n# Old proposal\n',
         'proposals/old-part.md': f'---\nstatus: adopted in part\nupdated: {OLD}\n---\n# Part\n',
+        'proposals/old-part-older.md': f'---\nstatus: adopted in part; remaining: docs\nupdated: {OLD}\n---\n# Part, older wording\n',
         'proposals/old-closed.md': f'---\nstatus: adopted\nupdated: {OLD}\n---\n# Closed\n',
         'proposals/new-open.md': f'---\nstatus: approved\nupdated: {NEW}\n---\n# New\n',
         'user/preferences.md': '# Preferences\n\n- see [missing user note](notes.md)\n',
@@ -82,7 +83,7 @@ def run(t: Section) -> None:
     t.expect('shop/tasks/stale.md: paused' in tasks and 'shop/tasks/queued.md: pending' in tasks and 'fresh' not in tasks and 'finished' not in tasks,
              'vault review: stale open tasks only', tasks)
     props = group('Proposals still open')
-    t.expect('proposals/old-open.md: proposed' in props and 'proposals/old-part.md: adopted in part' in props and 'old-closed' not in props and 'new-open' not in props,
+    t.expect('proposals/old-open.md: proposed' in props and 'proposals/old-part.md: adopted in part' in props and 'proposals/old-part-older.md: adopted in part; remaining: docs' in props and 'old-closed' not in props and 'new-open' not in props,
              'vault review: only old open proposals', props)
     heads = group('The same section heading')
     t.expect('shop/notes/map.md: "Pricing rules"' in heads and 'shop/notes/pricing.md: "Pricing rules"' in heads and 'Only here' not in heads,

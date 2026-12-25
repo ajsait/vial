@@ -19,16 +19,20 @@ function install(root, marker) {
   for (const skill of SKILLS) writeFileSync(`${root}/skills/${skill}/SKILL.md`, skill);
 }
 
-async function load(root, skillsEnabled = true) {
+async function load(root, skillsEnabled = true, reload = false) {
+  if (!reload) delete globalThis[Symbol.for('vial.state.1')];   // a new Pi process
   // Pi canonicalizes the module path before importing, including on reload.
   const { default: extension } = await import(pathToFileURL(realpathSync(`${root}/pi/vial.ts`)));
-  let callback;
-  extension({ on(name, fn) { if (name === 'before_agent_start') callback = fn; } });
+  const on = {};
+  extension({ on(name, fn) { on[name] = fn; } });
   // As Pi lists them: the configured (possibly linked) path, plus another package's skill.
   const skills = skillsEnabled ? [...SKILLS.map(name => ({ name, filePath: `${root}/skills/${name}/SKILL.md` })),
     { name: 'principle-x', filePath: `${root}/principles/pstack/principle-x/SKILL.md` },
     { name: 'other', filePath: '/elsewhere/skills/other/SKILL.md' }] : [];
-  return async (ctx) => (await callback({ systemPrompt: 'Pi', systemPromptOptions: { skills } }, ctx)).systemPrompt;
+  const prompt = async (ctx) => (await on.before_agent_start({ systemPrompt: 'Pi', systemPromptOptions: { skills } }, ctx)).systemPrompt;
+  prompt.start = (reason = 'startup') => on.session_start({ reason }, {});   // Pi gives no list of skills here
+  prompt.skills = skills;
+  return prompt;
 }
 
 test('skills disabled, CRLF checkout', async () => {
@@ -87,12 +91,11 @@ for (const [name, change] of Object.entries({
   missing: root => rmSync(`${root}/core/ENTRY.md`),
   empty: root => writeFileSync(`${root}/core/ENTRY.md`, '  '),
   unreadable: root => { rmSync(`${root}/core/ENTRY.md`); mkdirSync(`${root}/core/ENTRY.md`); },
-  updated: root => writeFileSync(`${root}/core/ENTRY.md`, entry + 'new rules'),
-  version: root => writeFileSync(`${root}/VERSION`, '1.1.0\n'),
   'skill removed': root => rmSync(`${root}/skills/vial-verify`, { recursive: true }),
+  'skill emptied': root => writeFileSync(`${root}/skills/vial-verify/SKILL.md`, ''),
   'principle removed': root => rmSync(`${root}/principles/pstack/principle-x`, { recursive: true }),
-  extension: root => writeFileSync(`${root}/pi/vial.ts`, '// replacement'),
-  switched: (root, link) => { install(`${root}-new`, 'new rules'); rmSync(link); symlinkSync(`${root}-new`, link); },
+  'switched to one without a listed skill': (root, link) => { install(`${root}-new`, 'new rules'); rmSync(`${root}-new/skills/vial-verify`, { recursive: true }); rmSync(link); symlinkSync(`${root}-new`, link); },
+  'switched to a broken one': (root, link) => { install(`${root}-new`, 'new rules'); rmSync(`${root}-new/core/ENTRY.md`); rmSync(link); symlinkSync(`${root}-new`, link); },
 })) {
   test(name, async () => {
     const root = resolve(name), link = `${root}-link`;
@@ -110,12 +113,150 @@ for (const [name, change] of Object.entries({
       assert.doesNotMatch(result, /Vial home:|Agent Vault:|old rules|new rules|## Authority|ENOENT/);
     }
     assert.match(notices.join(''), /restart|reload/i);
-    if (name === 'switched') assert.match(await (await load(link))(), /new rules$/);
-    // A new session reuses the loaded module (Pi keeps it until /reload): an in-place change still warns.
-    if (['updated', 'version', 'extension', 'skill removed'].includes(name)) {
-      const again = await (await load(link))();
-      assert.match(again, /Vial installation changed/);
-      assert.doesNotMatch(again, /Vial home:|## Authority/);
-    }
+    // A new session reuses the loaded module (Pi keeps it until /reload): it still warns.
+    if (name === 'skill removed') assert.match(await (await load(link))(), /Vial installation changed/);
   });
 }
+
+const NOTE = /Vial was updated while Pi was open[^\n]+read the skill again/;
+for (const [name, change] of Object.entries({
+  updated: root => writeFileSync(`${root}/core/ENTRY.md`, entry + 'new rules'),
+  version: root => { writeFileSync(`${root}/core/ENTRY.md`, entry + 'new rules'); writeFileSync(`${root}/VERSION`, '1.1.0\n'); },
+  extension: root => { writeFileSync(`${root}/core/ENTRY.md`, entry + 'new rules'); writeFileSync(`${root}/pi/vial.ts`, '// replacement'); },
+  switched: (root, link) => { install(`${root}-new`, 'new rules'); rmSync(link); symlinkSync(`${root}-new`, link); },
+  'switched, old folder gone': (root, link) => { install(`${root}-new`, 'new rules'); rmSync(link); symlinkSync(`${root}-new`, link); rmSync(root, { recursive: true }); },
+  'removed, then installed again': root => { rmSync(root, { recursive: true }); install(root, 'new rules'); },
+})) {
+  // Before the first prompt nothing has shown the linked path yet, so a switched link is a changed installation.
+  if (name.startsWith('switched')) test(`${name} before the first prompt: Vial is off until /reload`, async () => {
+    const root = resolve(`${name}-first`), link = `${root}-link`;
+    install(root, 'old rules');
+    symlinkSync(root, link);
+    const prompt = await load(link);
+    prompt.start();
+    change(root, link);
+    const result = await prompt();
+    assert.match(result, /restart Pi/);
+    assert.doesNotMatch(result, /Vial home:|old rules|new rules/);
+    const after = await load(link, true, true);
+    after.start('reload');
+    assert.match(await after(), /new rules$/);
+  });
+  for (const early of name.startsWith('switched') ? [false] : [false, true]) test(`${name}: goes on with the new version${early ? ', switched before the first prompt' : ''}`, async () => {
+    const root = resolve(`${name}-${early}`), link = `${root}-link`;
+    install(root, 'old rules');
+    symlinkSync(root, link);
+    const prompt = await load(link);
+    prompt.start();
+    if (!early) assert.match(await prompt(), /old rules$/);
+    change(root, link);
+    const notices = [], ctx = { hasUI: true, ui: { notify: (message, kind) => notices.push(`${kind}: ${message}`) } };
+    for (let i = 0; i < 2; i++) {
+      const result = await prompt(ctx);
+      assert.ok(result.startsWith(`Pi\n\nVial home: ${realpathSync(link)}\nAgent Vault: ${vault}\n\n`), result.slice(0, 300));
+      assert.match(result, /new rules$/);
+      assert.match(result, NOTE);
+      assert.doesNotMatch(result, /old rules|changed or damaged|unavailable/);
+    }
+    assert.equal(notices.length, 1, 'one notice, not one per run');
+    assert.match(notices[0], /^info: Vial was updated/);
+    assert.equal(globalThis[Symbol.for('vial.home')], realpathSync(link));
+    // A new session of the same program begins with the new version: nothing from before to read again.
+    prompt.start('new');
+    const fresh = await prompt(ctx);
+    assert.match(fresh, /new rules$/);
+    assert.doesNotMatch(fresh, NOTE);
+    // A resumed or forked conversation may hold skills from before.
+    for (const reason of ['resume', 'fork']) { prompt.start(reason); assert.match(await prompt(ctx), NOTE); }
+    assert.equal(notices.length, 1);
+  });
+}
+
+for (const [i, name] of [[0, 'vial-task'], [1, 'vial-verify'], [2, 'principle-x']]) for (const gone of [false, true]) {
+  test(`${name} linked on its own to the old version${gone ? ', which is gone' : ''}: never mixed with new rules`, async () => {
+    const root = resolve(`mixed-${name}-${gone}`), link = `${root}-link`, place = i === 2 ? 'principles/pstack' : 'skills';
+    install(root, 'old rules');
+    symlinkSync(root, link);
+    mkdirSync(`${root}-agents/skills`, { recursive: true });
+    symlinkSync(`${root}/${place}/${name}`, `${root}-agents/skills/${name}`);
+    const prompt = await load(link);
+    prompt.skills[i].filePath = `${root}-agents/skills/${name}/SKILL.md`;
+    assert.match(await prompt(), /old rules$/);
+    install(`${root}-new`, 'new rules'); rmSync(link); symlinkSync(`${root}-new`, link);
+    if (gone) rmSync(root, { recursive: true });
+    assert.match(await prompt(), /^Pi\n\nVial installation changed/);
+  });
+}
+
+for (const ran of [false, true]) test(`updated, then /reload${ran ? ' after a run' : ''}: the older skills are still named`, async () => {
+  const root = resolve(`reload-${ran}`), link = `${root}-link`;
+  install(root, 'old rules'), install(`${root}-new`, 'new rules');
+  symlinkSync(root, link);
+  const before = await load(link), notices = [], ctx = { hasUI: true, ui: { notify: message => notices.push(message) } };
+  before.start();
+  assert.match(await before(ctx), /old rules$/);
+  rmSync(link), symlinkSync(`${root}-new`, link);
+  if (ran) assert.match(await before(ctx), NOTE);
+  const after = await load(link, true, true);   // another real path, so a fresh module, as /reload gives
+  after.start('reload');
+  for (let i = 0; i < 2; i++) assert.match(await after(ctx), NOTE);
+  assert.equal(notices.length, 1);
+  after.start('new');
+  assert.doesNotMatch(await after(ctx), NOTE);
+  after.start('reload');   // the same new conversation
+  assert.doesNotMatch(await after(ctx), NOTE);
+  assert.equal(notices.length, 1);
+});
+
+test('a principle linked on its own to the old version is still noticed after /reload', async () => {
+  const root = resolve('reload-principle'), link = `${root}-link`, own = `${root}-agents/skills/principle-x`;
+  install(root, 'old rules'), install(`${root}-new`, 'new rules');
+  symlinkSync(root, link);
+  mkdirSync(`${root}-agents/skills`, { recursive: true });
+  symlinkSync(`${root}/principles/pstack/principle-x`, own);
+  const before = await load(link);
+  before.skills[2].filePath = `${own}/SKILL.md`;
+  before.start();
+  assert.match(await before(), /old rules$/);
+  rmSync(link), symlinkSync(`${root}-new`, link);
+  const after = await load(link, true, true);
+  after.skills[2].filePath = `${own}/SKILL.md`;
+  after.start('reload');
+  assert.match(await after(), /^Pi\n\nVial installation changed/);
+  rmSync(own), symlinkSync(`${root}-new/principles/pstack/principle-x`, own);
+  assert.match(await after(), /new rules$/);
+});
+
+test('an older vial-verify listed from the start; a user skill with a similar name', async () => {
+  const root = resolve('older-from-start');
+  install(root, 'rules'), install(`${root}-old`, 'old rules');
+  const prompt = await load(root);
+  prompt.skills.push({ name: 'vial-mine', filePath: `${root}-mine/skills/vial-mine/SKILL.md` });
+  assert.match(await prompt(), /rules$/);
+  prompt.skills[1].filePath = `${root}-old/skills/vial-verify/SKILL.md`;
+  assert.match(await prompt(), /^Pi\n\nVial installation changed/);
+});
+
+test('updated and rolled back: the older skills are named each time', async () => {
+  const root = resolve('rollback'), link = `${root}-link`;
+  install(root, 'old rules'), install(`${root}-new`, 'new rules');
+  const to = target => { rmSync(link, { force: true }); symlinkSync(target, link); };
+  to(root);
+  const prompt = await load(link), notices = [], ctx = { hasUI: true, ui: { notify: message => notices.push(message) } };
+  prompt.start();
+  assert.doesNotMatch(await prompt(ctx), NOTE);
+  for (const [target, rules] of [[`${root}-new`, /new rules$/], [root, /old rules$/], [`${root}-new`, /new rules$/]]) {
+    to(target);
+    const result = await prompt(ctx);
+    assert.match(result, rules);
+    assert.match(result, NOTE);
+  }
+  assert.equal(notices.length, 3);
+  // Updated between two conversations: the new one is clean, the resumed one is not.
+  prompt.start('new');
+  to(root);
+  prompt.start('new');
+  assert.doesNotMatch(await prompt(ctx), NOTE);
+  prompt.start('resume');
+  assert.match(await prompt(ctx), NOTE);
+});

@@ -7,7 +7,7 @@ The scan guard built for 1.1.0 had grown to 957 lines. It refused to commit or p
 ## Decision
 
 - Secret scanning is no longer a mandatory delivery control. A scan that a project or its host requires still is, like any required check.
-- If Gitleaks is installed, `scan-write.sh` runs it once before a commit and once before a push, with the project's own settings. A finding stops the write, and the agent asks the user about it. If the scan cannot run, the write goes ahead and the agent says that nothing was scanned.
+- If Gitleaks is installed, `scan-write.sh` runs it once before a commit and once before a push, with the project's own settings. A finding stops the write, and the agent asks the user about it. If the scan cannot run, the write goes ahead and the agent says that nothing was scanned. Since 2026-12-25 (maintainer), `--require-scan` stops the push instead, for a project or host that requires a scan.
 - Git does the writing, with the project's own hooks. The script stays at about 150 lines: a gap that needs an unusual setup or a deliberate trick is written down, not closed.
 
 ## Considered Options
