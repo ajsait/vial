@@ -11,6 +11,7 @@
 # Options: --vault <path> (default: the recorded location, else ~/Documents/AgentVault)
 #          --git yes|no --autocommit yes|no --autopush yes|no (default: what the Agent Vault says, or the previous one
 #          when moving; else git yes, the others no)
+#          --backup <owner>/<name>|no: back the Agent Vault up to this private GitHub repository, new or empty (default: no)
 #          --codex yes|no --claude yes|no (default: what is set up now; on a first setup, the agents installed)
 #          --previous <path>: the Agent Vault being moved from, when a move's first step has already recorded the new
 #          location (that step prints the exact command)
@@ -23,7 +24,7 @@ unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRE
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 vial_home=$(cd "$here/../../.." && pwd -P)   # skills/vial-setup/scripts -> the package root
@@ -106,6 +107,32 @@ settings_valid() { # ok, invalid, absent or not run (python3 for JSON; 3.11 or l
 }
 is_vault() { [ -f "$1/CONTEXT.md" ] && [ "$(sed -n '1p' "$1/CONTEXT.md")" = "# Agent Vault" ]; }
 has_commit() { git -C "$1" rev-parse -q --verify HEAD >/dev/null 2>&1; }
+backup_line() { # one status line about the Agent Vault's backup; asks GitHub, never prints an address (it can hold a password)
+  local r all url name seen branch left place loose
+  r=$(own_remote "$1"); all=$r
+  if [ -z "$r" ]; then say "info     Agent Vault backup: none, the notes are only on this computer (setup can create a private GitHub repository for them)"; return 0; fi
+  if ! loose=$(git --no-optional-locks -C "$1" status --porcelain --untracked-files=all 2>/dev/null); then say "warning  Agent Vault backup: Git cannot say which files are not committed"
+  elif [ -n "$loose" ]; then say "warning  Agent Vault backup: $(wc -l <<< "$loose" | tr -d ' ') changed or new files are not committed, so they are in no backup"; fi
+  case $r in *$'\n'*) if grep -qx origin <<< "$r"; then r=origin; say "warning  Agent Vault backup: several remotes ($(paste -s -d , - <<< "$all")); only origin is looked at here"; else say "warning  Agent Vault backup: several remotes and none is called origin, so its backup is not known"; return 0; fi ;; esac
+  url=$(git -C "$1" remote get-url --push --all "$r" 2>/dev/null) || url=''
+  case $url in *$'\n'*) say "warning  Agent Vault backup: the remote $r pushes to several places, so setup cannot tell whether they are private"; return 0 ;; esac
+  name=$(sed -nE 's#^(git@github\.com:|ssh://git@github\.com/|https://([^/@]*@)?github\.com/)([^/]+/[^/]+)$#\3#p' <<< "$url"); name=${name%.git}
+  case $url in
+    /*|file://*) place='a Git folder on this computer or a connected drive' seen=PRIVATE ;;
+    *) if [ -z "$name" ]; then say "warning  Agent Vault backup: the remote $r is not on GitHub, so setup cannot tell whether it is private"; return 0; fi
+      place="private GitHub repository $name"
+      seen=$(gh repo view "github.com/$name" --json visibility --jq .visibility 2>/dev/null) || seen='' ;;
+  esac
+  case $seen in
+    PRIVATE) branch=$(git -C "$1" symbolic-ref -q --short HEAD) || branch=''
+      if [ "$(git -C "$1" remote get-url "$r" 2>/dev/null)" != "$url" ]; then left='and what is pushed there is not known: the remote fetches from another address'
+      elif ! left=$(git -C "$1" rev-list --count "refs/remotes/$r/$branch..HEAD" 2>/dev/null); then left='nothing pushed yet, as far as this computer knows'
+      elif [ "$left" = 0 ]; then left='every commit pushed, as far as this computer knows'; else left="$left commits not pushed yet"; fi
+      say "ok       Agent Vault backup: $place, $left" ;;
+    '') say "warning  Agent Vault backup: cannot tell whether $name is private (needs gh, signed in, and a connection)" ;;
+    *) say "warning  Agent Vault backup: $name is not private ($(tr '[:upper:]' '[:lower:]' <<< "$seen")), so others can read the notes: the user can make it private in its settings on GitHub" ;;
+  esac
+}
 only_origin() { [ "$(own_remote "$1")" = origin ]; }   # what scan-write.sh pushes the Agent Vault to
 own_remote() { if [ -e "$1/.git" ]; then git -C "$1" remote 2>/dev/null || true; fi; }
 in_repo() { local p=$1; while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done; git -C "$p" rev-parse --show-toplevel 2>/dev/null || true; }
@@ -156,12 +183,13 @@ case $mode in
   *) die "usage: setup.sh status | plan [options] | plan --remove [--codex] [--claude] | show block (see --help)" ;;
 esac
 previous='' vault_given=no; remove=no; for a in "$@"; do if [ "$a" = --remove ]; then remove=yes; fi; done
-vault='' git_on='' autocommit='' autopush='' do_codex='' do_claude='' rm_codex=no rm_claude=no
+vault='' git_on='' autocommit='' autopush='' do_codex='' do_claude='' rm_codex=no rm_claude=no backup=no
 git_given=no ac_given=no ap_given=no
 while [ $# -gt 0 ]; do
   case $1 in
     --remove) ;;
     --vault) case ${2:-} in ''|--*) die "--vault needs a path" ;; esac; vault=$2; vault_given=yes; shift ;;
+    --backup) [[ ${2:-} =~ ^(no|[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)$ ]] || die "--backup needs <owner>/<name> or no"; backup=$2; shift ;;
     --previous) case ${2:-} in /*) ;; *) die "--previous needs an absolute path" ;; esac; previous=$2; shift ;;
     --git|--autocommit|--autopush|--codex|--claude)
       if [ "$remove" = yes ] && { [ "$1" = --codex ] || [ "$1" = --claude ]; }; then
@@ -210,8 +238,8 @@ if [ -z "$git_on" ]; then
   else git_on=yes; fi
 fi
 push_note=''
-if [ "$moved" = yes ] && [ "$autopush" = yes ] && ! only_origin "$vault"; then
-  autopush=no; push_note="automatic pushes stay on only if the new Agent Vault has its own remote called origin: moving the notes with .git brings it (the rerun then keeps pushes on); otherwise they are off until git remote add origin and a rerun with --autopush yes"
+if [ "$moved" = yes ] && [ "$autopush" = yes ] && [ "$backup" = no ] && ! only_origin "$vault"; then
+  autopush=no; push_note="automatic pushes stay on only if the new Agent Vault has its own remote called origin: moving the notes with .git brings it (the rerun then keeps pushes on); otherwise they are off until the new one has its private backup (--backup) and a rerun with --autopush yes"
 fi
 if [ -z "$do_codex" ]; then
   if has_block; then do_codex=yes; elif [ "$first" = yes ] && command -v codex >/dev/null 2>&1; then do_codex=yes; else do_codex=no; fi
@@ -228,10 +256,10 @@ if [ "$mode" = status ]; then
   else say "missing  Agent Vault location not recorded ($config); default ~/Documents/AgentVault"; fi
   if is_vault "$v"; then say "ok       Agent Vault exists: $v"; else say "missing  Agent Vault: $v (run setup)"; fi
   case $(uname -s) in Darwin) say "info     platform: macOS (tested)" ;; *) say "info     platform: $(uname -s) (not tested; Vial is tested on macOS)" ;; esac
-  if ! command -v git >/dev/null 2>&1; then say "warning  Git is not installed (needed for a Git Agent Vault and for delivery)"
-  elif [ -e "$v/.git" ] && ! has_commit "$v"; then say "missing  Agent Vault's first commit (run setup)"
-  elif [ -e "$v/.git" ]; then if [ -n "$(own_remote "$v")" ]; then say "ok       Agent Vault is a Git repository with a remote"; else say "ok       Agent Vault is a Git repository (no remote)"; fi
-  else say "info     Agent Vault is not a Git repository"; fi
+  if ! command -v git >/dev/null 2>&1; then say "warning  Git is not installed (needed for a Git Agent Vault and for delivery)"; say "warning  Agent Vault backup: cannot tell without Git"
+  elif [ -e "$v/.git" ] && ! has_commit "$v"; then say "missing  Agent Vault's first commit (run setup)"; say "info     Agent Vault backup: none, the notes are only on this computer"
+  elif [ -e "$v/.git" ]; then say "ok       Agent Vault is a Git repository"; backup_line "$v"
+  else say "info     Agent Vault is not a Git repository"; say "info     Agent Vault backup: none, the notes are only on this computer (a backup needs Git)"; fi
   vp="$v/user/preferences.md"; keep_old_yes "$vp"
   for k in autocommit autopush; do
     if [ "$(line_count "$(pref_line $k yes)" "$vp")" -gt 1 ] || [ "$(line_count "$(pref_line $k no)" "$vp")" -gt 1 ]; then say "warning  $k: the same line more than once; run setup to keep one"
@@ -241,7 +269,7 @@ if [ "$mode" = status ]; then
   if [ "$(pref_value autopush "$vp")" = yes ] && ! only_origin "$v"; then
     s=$(own_remote "$v"); case $s in
       *$'\n'*) say "warning  automatic pushes stop while the Agent Vault has several remotes ($(paste -s -d , - <<< "$s")): keep only its private backup, called origin" ;;
-      *) say "warning  automatic pushes need a remote called origin, and the Agent Vault has none: git -C $(printf '%q' "$v") remote $([ -n "$s" ] && printf 'rename %s origin' "$s" || printf 'add origin <address>')" ;;
+      *) say "warning  automatic pushes need a remote called origin, and the Agent Vault has none: $([ -n "$s" ] && printf 'git -C %q remote rename %s origin' "$v" "$s" || printf 'run setup again, which can create its private backup')" ;;
     esac
   fi
   # One installed-plugin listing for both checks. Skip the network catalogue for this query only;
@@ -306,6 +334,13 @@ copy_first() { # copy_first <file>: the copy step, once per file
 }
 copied='' prefs_new=no
 append_rule="if the file's last line has no line ending, add one first"
+own_git='unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY'   # what the caller's shell may hold
+vault_commit() { # vault_commit <message> <files>: a commit through Vial's own script, which scans for secrets first
+  local who='' at=/
+  if [ -e "$vault/.git" ]; then at=$vault; fi
+  if [ -z "$(git -C "$at" config user.name 2>/dev/null || true)" ] || [ -z "$(git -C "$at" config user.email 2>/dev/null || true)" ]; then who='GIT_AUTHOR_NAME="Vial setup" GIT_AUTHOR_EMAIL=vial@localhost GIT_COMMITTER_NAME="Vial setup" GIT_COMMITTER_EMAIL=vial@localhost '; fi
+  printf '%sbash "%s/skills/vial-deliver/scripts/scan-write.sh" commit "$(git symbolic-ref --short HEAD)" "%s" -- %s' "$who" "$vial_home" "$1" "$2"
+}
 step_block_out() { # step_block_out <why>
   has_block || return 0
   markers_ok || { refuse "$codex_md has damaged Vial markers (vial:begin/vial:end): fix them by hand"; return 0; }
@@ -344,7 +379,14 @@ else
   if [ "$git_on" = no ] && { [ "$autocommit" = yes ] || [ "$autopush" = yes ]; }; then refuse "automatic Agent Vault commits and pushes need --git yes"; fi
   if [ "$autopush" = yes ]; then
     [ "$autocommit" = yes ] || refuse "--autopush yes needs --autocommit yes"
-    only_origin "$vault" || refuse "--autopush yes needs a remote called origin, its private backup, and no other, on the Agent Vault's own repository (git remote rename <name> origin, or git remote add origin <address>)"
+    if only_origin "$vault" || [ "$backup" != no ]; then :
+    elif [ "$ap_given" = no ]; then note "the saved yes to automatic pushes stays, but nothing is pushed until the Agent Vault has its private backup as its only remote, called origin (--backup <owner>/<name> creates it; --autopush no turns pushes off)"
+    else refuse "--autopush yes needs a remote called origin, its private backup, and no other, on the Agent Vault's own repository (git remote rename <name> origin, or --backup <owner>/<name>, which creates it)"; fi
+  fi
+  if [ "$backup" != no ]; then
+    [ "$git_on" = yes ] || refuse "--backup needs --git yes"
+    [ -z "$(own_remote "$vault")" ] || refuse "the Agent Vault already has a remote, so --backup has nothing to create"
+    command -v gh >/dev/null 2>&1 || refuse "--backup needs the GitHub CLI (gh), signed in: install it, or leave the backup for later"
   fi
   if has_block && ! markers_ok; then refuse "$codex_md has damaged Vial markers (vial:begin/vial:end): fix them by hand"; fi
 
@@ -361,6 +403,7 @@ else
     if [ "$git_given" = yes ]; then again="$again --git $git_on"; fi
     if [ "$ac_given" = yes ]; then again="$again --autocommit $autocommit"; fi
     if [ "$ap_given" = yes ]; then again="$again --autopush $(if [ -n "$push_note" ]; then echo yes; else echo "$autopush"; fi)"; fi
+    if [ "$backup" != no ]; then again="$again --backup $backup"; fi
     cfg_copy=''; if [ -f "$config" ]; then cfg_copy="first keep a copy of $config by running this on its own: $(copy_cmd "$config"); once it prints copy ok, "; fi
     emit "Ask the user whether to move the notes from $old_vault to $vault. If yes: ${cfg_copy}move everything in $old_vault into $vault, including hidden files such as .git (if a file or folder of the same name is already in $vault, stop and ask the user instead); then write $vault as the only line of $config (mkdir -p \"$config_dir\" first); then stop, and plan again with exactly this command (the steps below are for a folder without the notes): $again
    If no: continue with the steps below."
@@ -384,7 +427,7 @@ else
     id=''
     if [ "$git_on" = yes ]; then
       if [ -z "$(git -C / config user.name 2>/dev/null || true)" ] || [ -z "$(git -C / config user.email 2>/dev/null || true)" ]; then id=' -c user.name="Vial setup" -c user.email="vial@localhost"'; fi
-      cmd="unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY && $cmd && git -C $qv init -q"
+      cmd="$own_git && $cmd && git -C $qv init -q"
     fi
     cmd="$cmd && (set -C; cat $qt > $qc) && (set -C; printf '%s\\n' '# User preferences' '' '$(pref_line autocommit "$autocommit")' '$(pref_line autopush "$autopush")' > $qp)"
     if [ "$git_on" = yes ]; then
@@ -411,8 +454,7 @@ END TEXT
       fi
     done
     if [ "$git_on" = yes ] && { [ ! -e "$vault/.git" ] || ! has_commit "$vault"; }; then
-      id=''; if [ -z "$(git -C / config user.name 2>/dev/null || true)" ] || [ -z "$(git -C / config user.email 2>/dev/null || true)" ]; then id=' -c user.name="Vial setup" -c user.email="vial@localhost"'; fi
-      emit "Make the Agent Vault its own repository: git -C \"$vault\" init -q && git -C \"$vault\" add -- CONTEXT.md user/preferences.md && git -C \"$vault\"$id commit -q -m \"Agent Vault: initial files\" -- CONTEXT.md user/preferences.md   (if the commit fails, stop and tell the user why)"
+      emit "Make the Agent Vault its own repository: ($own_git && cd \"$vault\" && git init -q && git add -- CONTEXT.md user/preferences.md && $(vault_commit 'Agent Vault: initial files' 'CONTEXT.md user/preferences.md'))   (if the commit fails, stop and tell the user why)"
     fi
 
   fi
@@ -441,12 +483,17 @@ END TEXT
     claude_edit_entry "$vault" || e="${e:+$e and }\"Edit(/$vault/**)\" to \"allow\""
     if [ -n "$e" ]; then copy_first "$claude_settings"; emit "In $claude_settings, under \"permissions\", add $e (create the file or the keys if missing; keep everything else)."; fi
     if [ -z "$e" ] && claude_unknown "Edit(/$vault/**)"; then emit "Look in $claude_settings: \"Edit(/$vault/**)\" must be in the \"allow\" list under \"permissions\", and in neither \"deny\" nor \"ask\" (setup could not tell: that needs python3 and valid JSON)."; fi
-    if claude_refused "$vault"; then copy_first "$claude_settings"; ask "\"Edit(/$vault/**)\" is under \"deny\" or \"ask\" in $claude_settings, which wins over \"allow\". May it go? Only if yes: remove that one entry there, keeping everything else."; fi
+    if claude_refused "$vault"; then need=$((need + 1)); copy_first "$claude_settings"; ask "\"Edit(/$vault/**)\" is under \"deny\" or \"ask\" in $claude_settings, which wins over \"allow\". May it go? Only if yes: remove that one entry there, keeping everything else."; fi
     if [ "$moved" = yes ]; then step_claude_out "$old_vault" "the previous Agent Vault"; fi
   elif [ -n "$old_vault" ]; then step_claude_out "$old_vault" "Claude Code is not chosen"; fi
 
   # the location, last
   if [ "$recorded" != "$vault" ]; then copy_first "$config"; emit "Write $vault as the only line of $config (mkdir -p \"$config_dir\" first)."; fi
+  if [ "$backup" != no ]; then
+    if [ "$autocommit" = no ]; then note "with automatic commits off, the backup holds what is committed today; later notes reach it only when the user commits and pushes them"; fi
+    if [ -n "$(ls -A "$vault" 2>/dev/null)" ]; then emit "Ask the user whether everything in the Agent Vault that is not committed yet (show them: git -C \"$vault\" status --short --untracked-files=all) may be committed, so that the backup holds it. If yes: ($own_git && cd \"$vault\" && git add -A && { git diff --cached --quiet || $(vault_commit 'Agent Vault: notes so far' .) || { git reset -q; false; }; })   (if it names possible secrets, nothing was committed: settle each one with the user, then run it again). If no: tell them that those files are not in the backup."; fi
+    emit "Back up the Agent Vault to the private GitHub repository $backup, created if it does not exist. Unless gh uses ssh, this also sets in the Agent Vault's own Git settings that gh answers for GitHub's password. Run this on its own, and check that it prints backup ok; if it does not, tell the user what it says and do not finish it by hand: bash $here/backup.sh $backup"
+  fi
   if [ "$n" -gt 0 ]; then case $out in *"$toml"*|*"$claude_settings"*) check_files ;; *) aux "Run: bash $here/setup.sh status" ;; esac; fi
 fi
 

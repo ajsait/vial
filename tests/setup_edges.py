@@ -3,7 +3,7 @@ repository at home, the XDG location, and the writable_roots reader's forms."""
 import os
 import shutil
 
-from .harness import Section, has, stub, write
+from .harness import Section, has, read, stub, write
 from .setup_plan import Setup
 
 OK_ROOTS = "ok       Codex: Agent Vault writable"
@@ -44,6 +44,11 @@ def claude_entries_and_refusals(t: Section, s: Setup) -> None:
     p, so = s.st(denied, "plan", "--vault", f"{denied}/AV", "--codex", "no").out, s.st(denied, "status").out
     t.expect("wins over" in p and "wins over allow" in so and "may edit the Agent Vault" not in so, "vial-setup: an Edit rule both allowed and asked for is reported", f"{p} | {so}",
              fail_name="vial-setup: refused and allowed")
+    os.makedirs(f"{denied}/AV/user", exist_ok=True)
+    write(f"{denied}/AV/CONTEXT.md", read(os.path.join(os.path.dirname(s.script), "../../vial-onboard/templates/vault-CONTEXT.md")))
+    write(f"{denied}/AV/user/preferences.md", "# User preferences\n\n- Agent Vault: do not commit Agent Vault changes; I commit them myself.\n- Agent Vault: do not push the Agent Vault; I push it myself.\n")
+    p = s.st(denied, "plan", "--vault", f"{denied}/AV", "--codex", "no", "--git", "no").out
+    t.expect("wins over" in p and "Nothing required" not in p, "vial-setup: a refused Edit rule is never called set up", p, fail_name="vial-setup: refused, nothing required")
     stub(t.path("no-python", "python3"), "exit 1\n")
     so = t.bash(s.script, "status", env=s.env(denied), unset=("VIAL_AGENT_VAULT", "CODEX_HOME"), path=[t.path("no-python"), s.bin], merge=True).out
     t.expect("not checked where" in so and "may edit the Agent Vault" not in so, "vial-setup: without python3 the Claude Code permission is not called granted", so,

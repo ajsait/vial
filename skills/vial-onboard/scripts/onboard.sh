@@ -218,6 +218,6 @@ mv "$staging" "$vault/$id" || { echo "error: could not create $vault/$id" >&2; e
 staging=''
 echo "created: $vault/$id"
 if [ -n "${hints:-}" ]; then
-  echo "note: if this checkout is one of these projects moved or re-cloned, use --rebind <id> instead (and remove $vault/$id):" >&2
+  echo "note: if this checkout is one of these projects moved or re-cloned, ask the user to delete $vault/$id (you never do), then use --rebind <id>:" >&2
   printf '%s\n' "$hints" >&2
 fi

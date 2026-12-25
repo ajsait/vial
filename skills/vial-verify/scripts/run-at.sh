@@ -146,6 +146,8 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
         failed=$(copy_listed "$sub")
         [ -z "$failed" ] || { echo "error: could not copy: $failed" >&2; exit 70; }
         [ -e "$tmp/$path" ] || { echo "error: Git lists no files in $2 (all ignored, or a submodule or nested repository); name the ones the check needs" >&2; exit 64; }
+        skipped=$(git -C "$top" ls-files --others --ignored --exclude-standard -- ":(literal)$path" | wc -l | tr -d ' ')
+        [ "$skipped" -eq 0 ] || echo "run-at: left out $skipped ignored file$([ "$skipped" -eq 1 ] || echo s) in $2; name one with its own --with if the check needs it" >&2
       else cp -R "$src" "$tmp/$path" || { echo "error: could not copy $2" >&2; exit 70; }; fi ;;
     --replace)
       [ $# -ge 3 ] || usage

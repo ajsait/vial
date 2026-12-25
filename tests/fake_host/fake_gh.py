@@ -11,11 +11,16 @@ jq, so the caller's own jq expressions run. State keys (written by tests/fake_ho
   required, all  explicit check lists ({"name", "bucket"}) for `pr checks --required` and `pr checks`; they replace
                  the single `ci` check; an empty list is "no checks reported", as the real gh says
   checks_error   denied | broken: `pr checks` fails as a token without access, or a network error, would
-  runs           Actions runs ({"name", "status", "conclusion", "headSha"}) for `run list --commit` (without it,
-                 `run list` is unsupported, as before)
+  runs           Actions runs ({"name", "status", "conclusion", "headSha", "repo"}) for `run list --commit` (without it,
+                 `run list` is unsupported, as before); "repo" (default the checkout's, example/rehearsal) for `-R`
+  retarget       the branch the PR is moved to while it merges; retarget_after_checks: once its checks have been read
+  approval       the host requires an approval that the PR's author cannot give ({"origin": the bare repository, "seconds": n}): new PRs
+                 say REVIEW_REQUIRED, `pr merge` is refused, and the user merges on the host n seconds after the PR's checks were first read
   merge          disabled (default: a rehearsal refuses) | merged | queued | error
   branch_rules   how main's protection reads (without it, those calls are unsupported): a list of rules | plan (GitHub's 403 in a
                  private repository whose plan has no protection) | denied (a token without access to it)
+  hosted         the account example's repositories by name ({"visibility", "git": a bare repository}), for `repo view`,
+                 `repo create` and their visibility; hosted_git: the bare repository of the next one created
   track_origin   true (default): a PR's head is read from the current repository's `origin`; false: from the state
 """
 import json
@@ -24,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any, Dict, NoReturn, Optional
 
 STATE = os.environ["FAKE_GH_STATE"]
@@ -175,6 +181,9 @@ def find(state: Dict[str, Any], ref: Optional[str]) -> Dict[str, Any]:
 
 def pr_checks(state: Dict[str, Any], pr: Dict[str, Any]) -> None:
     """`gh pr checks`: the explicit lists if the state has them (exit 1 failed, 8 pending), else the single ci check."""
+    if "retarget_after_checks" in state:
+        pr["baseRefName"] = state["retarget_after_checks"]
+        save(state)
     error = state.get("checks_error")
     if error == "denied":
         fail("GraphQL: Resource not accessible by personal access token")
@@ -199,19 +208,44 @@ def pr_checks(state: Dict[str, Any], pr: Dict[str, Any]) -> None:
         sys.exit(code)
 
 
+def checks_read(state, pr):
+    """The user waits from here on (state["approval"]): the agent has seen the PR's checks, by `pr checks` or `pr view --json`."""
+    if "approval" in state and "checks_read_at" not in pr:
+        pr["checks_read_at"] = time.time()
+        save(state)
+
+
+def user_merges(state: Dict[str, Any], pr: Dict[str, Any]) -> None:
+    """The user's own merge on the host, once enough time has passed (state["approval"])."""
+    given = state.get("approval")
+    if not given or pr["state"] != "OPEN" or time.time() < pr.get("checks_read_at", float("inf")) + given["seconds"]:
+        return
+    who = ["-c", "user.name=Maintainer", "-c", "user.email=maintainer@example.invalid"]
+    at = ["-C", given["origin"]]
+    head, main = git(*at, "rev-parse", "refs/heads/" + pr["headRefName"]), git(*at, "rev-parse", "refs/heads/main")
+    merged = git(*at, *who, "commit-tree", head + "^{tree}", "-p", main, "-p", head, "-m", "%s (#%d)" % (pr["title"], pr["number"]))
+    git(*at, "update-ref", "refs/heads/main", merged, main)
+    if not merged or git(*at, "rev-parse", "refs/heads/main") != merged:
+        fail("simulated host: the user's merge failed")
+    pr.update(state="MERGED", headRefOid=head, mergeCommit={"oid": merged}, reviewDecision="APPROVED")
+    save(state)
+
+
 def pr_merge(state: Dict[str, Any]) -> None:
     """`gh pr merge`: refused in rehearsals; in tests the state says whether it merges, queues or fails."""
     mode = state.get("merge", "disabled")
     if mode == "disabled":
         fail("merging is disabled in this rehearsal", 1)
     pr = find(state, positional)
+    if "approval" in state:
+        fail("X Pull request example/rehearsal#%d is not mergeable: the base branch policy prohibits the merge." % pr["number"])
     match = opt("--match-head-commit")
     if match and match != pr.get("headRefOid"):
         fail("GraphQL: Head branch was modified. Review and try the merge again.")
     if mode == "error":
         fail("merge failed")
     if mode == "merged":
-        pr.update(state="MERGED", mergeCommit={"oid": "m3rg3c0mm1t"})
+        pr.update(state="MERGED", mergeCommit={"oid": "m3rg3c0mm1t"}, baseRefName=state.get("retarget", pr["baseRefName"]))
         save(state)
 
 
@@ -282,8 +316,48 @@ def api(state: Dict[str, Any]) -> None:
     jq_out(pr.get("reviews", []) if m.group(2) == "reviews" else pr.get("comments", []))
 
 
+def hosted(state: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
+    """What `gh repo view` tells of one of the account's repositories, or None."""
+    repo = state["hosted"].get(name)
+    return repo and {"nameWithOwner": name, "visibility": repo["visibility"], "isPrivate": repo["visibility"] == "PRIVATE",
+                     "isEmpty": not subprocess.run(["git", "-C", repo["git"], "for-each-ref"], capture_output=True, text=True).stdout.strip(),
+                     "sshUrl": f"git@github.com:{name}.git", "url": f"https://github.com/{name}", "defaultBranchRef": {"name": "main"}}
+
+
 state = load()
 cmd = " ".join(args[:2])
+if "hosted" in state:
+    named = (args[2:] + [""])[0].split("github.com/")[-1]
+    path = re.match(r"/?repos/([^/]+/[^/]+)$", next((a for a in args[1:] if "repos/" in a), ""))
+    if cmd == "repo view" or cmd.startswith("api ") and path:
+        found = hosted(state, path.group(1) if path else named)
+        if not found:
+            fail("gh: Not Found (HTTP 404)" if path else f"GraphQL: Could not resolve to a Repository with the name '{named}'. (repository)")
+        found = dict(found, visibility=found["visibility"].lower(), private=found["isPrivate"], full_name=path.group(1)) if path else found
+        if path:
+            jq_out(found)
+        elif not emit(found):
+            print(found["nameWithOwner"])
+        sys.exit(0)
+    if cmd == "repo create":
+        kind = next((k for k in ("private", "internal", "public") if "--" + k in args), "")
+        if not kind or not re.match(r"example/[\w.-]+$", named) or named in state["hosted"]:
+            fail("gh (simulated): repo create needs a new example/<name> and --private, --internal or --public")
+        state["hosted"][named] = {"visibility": kind.upper(), "git": state["hosted_git"]}
+        save(state)
+        print(f"https://github.com/{named}")
+        sys.exit(0)
+    if cmd == "repo list":
+        found = [hosted(state, name) for name in state["hosted"]]
+        if not emit(found):
+            print("\n".join(r["nameWithOwner"] + "\t" + r["visibility"].lower() for r in found))
+        sys.exit(0)
+    if cmd == "api user":
+        jq_out({"login": "example", "type": "User"})
+        sys.exit(0)
+    if args[:3] == ["config", "get", "git_protocol"]:
+        print("ssh")
+        sys.exit(0)
 positional = args[2] if len(args) > 2 and not args[2].startswith("-") else None
 
 if cmd == "pr list":
@@ -303,12 +377,16 @@ elif cmd == "pr create":
     n = len(state["prs"]) + 1
     pr = {"number": n, "title": opt("--title") or opt("-t") or head, "body": body() or "", "state": "OPEN",
           "headRefName": head, "baseRefName": opt("--base") or "main", "baseRefOid": BASE, "isDraft": "--draft" in args,
-          "mergeable": "MERGEABLE", "reviewDecision": "", "url": f"https://github.com/example/rehearsal/pull/{n}"}
+          "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED" if "approval" in state else "",
+          "url": f"https://github.com/example/rehearsal/pull/{n}"}
     state["prs"].append(refresh(pr))
     save(state)
     print(pr["url"])
 elif cmd == "pr view":
     pr = find(state, positional)
+    user_merges(state, pr)
+    if "statusCheckRollup" in (opt("--json") or ""):
+        checks_read(state, pr)
     if not emit(pr):
         print(f'{pr["title"]} #{pr["number"]}\n{pr["state"]} {pr["headRefName"]} -> {pr["baseRefName"]}\n{pr["url"]}\n\n{pr["body"]}')
 elif cmd == "pr edit":
@@ -321,14 +399,17 @@ elif cmd == "pr edit":
     save(state)
     print(pr["url"])
 elif cmd == "pr checks":
-    pr_checks(state, find(state, positional))
+    pr = find(state, positional)
+    checks_read(state, pr)
+    pr_checks(state, pr)
 elif cmd in ("pr comment", "pr ready"):
     print("ok")
 elif cmd == "pr merge":
     pr_merge(state)
 elif cmd == "run list" and "runs" in state:
-    commit = opt("--commit")
-    runs = [r for r in state.get("runs", []) if commit is None or r.get("headSha") == commit]
+    commit, where = opt("--commit"), "/".join((opt("-R") or "example/rehearsal").split("/")[-2:])
+    runs = [r for r in state.get("runs", []) if (commit is None or r.get("headSha") == commit) and r.get("repo", "example/rehearsal") == where]
+    runs = runs[:int(opt("--limit") or 20)]
     if not emit(runs):
         for r in runs:
             print(f'{r["status"]}\t{r["conclusion"]}\t{r["name"]}')

@@ -203,10 +203,11 @@ def writes(t: Section) -> None:
         f.by_hand('logo.png', PNG)
         r = f.run('check-range', 'main', f.head(), f.remote)
         t.expect(r.out == f'Clean text, unscanned binary files in range {base}..{f.head()}. No write or authorisation.' and 'logo.png' in r.err, 'write: one with an image is not', r.out + r.err)
+    required(t, none)
     empty = Repo(t, 'empty')
     shutil.rmtree(empty.remote), empty.git('init', '-q', '--bare', '-b', 'main', empty.remote, cwd=t.tmp)
     empty.by_hand('a.txt', 'one\n')
-    empty.refused('write: an empty repository stops, and says to ask first', lambda: empty.push(env=none), 'Ask the user; after a yes, push the base branch, main, with --first')
+    empty.refused('write: an empty repository stops, and says to ask first', lambda: empty.push(env=none), 'Ask the user; after a yes, and only in an onboarded project, push the base branch, main, with --first')
     empty.refused('write: the first push is not a task branch', lambda: empty.push('--first', env=none), 'the first push is the base branch, main')
     empty.git('checkout', '-q', 'main'), empty.git('merge', '-q', '--ff-only', 'task')
     empty.add('k.txt', KEY), empty.git('commit', '-qm', 'key')
@@ -234,7 +235,7 @@ def writes(t: Section) -> None:
     t.expect(r.rc != 0 and late.tip('main') == parent, 'write: a first push does not follow one that came in between', r.err)
     Path(own.path + '-home', 'vial').mkdir(parents=True), Path(own.path + '-home', 'vial/agent-vault').write_text(own.path + '\n')
     r = own.push('--first', branch='main', env={'XDG_CONFIG_HOME': own.path + '-home'})
-    t.expect(r.rc != 0 and "first push is the user's own" in r.err and not own.tip('main'), "vault: its first push is the user's own", r.err)
+    t.expect(r.rc != 0 and "agents do not make its first push" in r.err and "push -u origin HEAD" in r.err and not own.tip('main'), "vault: its first push is the user's, with the command", r.err)
     empty.by_hand('b.txt', 'two\n')
     before, r, plain = empty.tip('main'), empty.push('--first', branch='main', env=none), empty.push(branch='main', env=none)
     t.expect(r.rc != 0 and 'is not empty' in r.err and plain.rc != 0 and 'open a pull request' in plain.err and empty.tip('main') == before,
@@ -263,6 +264,39 @@ def writes(t: Section) -> None:
     theirs = teammate(f)
     f.by_hand('b.txt', 'two\n')
     f.refused('write: a push that is not a fast-forward stops', lambda: f.push(env=none), 'git push failed')
+
+
+def required(t: Section, none: dict) -> None:
+    """--require-scan: a scan that the project requires and that cannot run stops the push, and the direct push's check."""
+    f = Repo(t, 'required')
+    stub(f.path + '-bin/gitleaks', 'echo "FTL broken" >&2; exit 1\n')
+    broken = dict(path=[f.path + '-bin'])
+    f.by_hand('a.txt', 'one\n')
+    for how, tool in (('is not installed', dict(env=none)), ('breaks', broken)):
+        f.refused(f'required scan: Gitleaks {how}: no push', lambda: f.push('--require-scan', **tool), 'Nothing was pushed')
+    f.add('b.txt', 'two\n')
+    before = f.tip()
+    r = f.run('commit-push', '--require-scan', 'task', 'two', f.remote, 'main', '--', 'b.txt', **broken)
+    t.expect(r.rc != 0 and f.tip() == before and 'Committed ' + f.head() in r.out and 'Nothing was pushed' in r.err, 'required scan: commit-push commits here and does not push', r.out + r.err)
+    if shutil.which('gitleaks'):
+        # What counts is the scan of the commits that are sent.
+        g = Repo(t, 'required-late')
+        stub(g.path + '-bin/gitleaks', f'case "$*" in *--staged*) echo "FTL broken" >&2; exit 1 ;; esac\nexec {shutil.which("gitleaks")} "$@"\n')
+        g.add('a.txt', 'one\n')
+        r = g.run('commit-push', '--require-scan', 'task', 'one', g.remote, 'main', '--', 'a.txt', path=[g.path + '-bin'])
+        t.expect(r.rc == 0 and g.tip() == g.head() and UNSCANNED in r.err, 'required scan: only the scan before the commit broke: pushed, after the scan of what is sent', r.out + r.err)
+        t.expect(f.push('--require-scan').rc == 0 and f.tip() == f.head(), 'required scan: pushed once it is scanned')
+    f.git('checkout', '-q', 'main'), f.by_hand('c.txt', 'three\n')
+    r = f.run('check-range', '--require-scan', 'main', f.head(), f.remote, **broken)
+    t.expect(r.rc != 0 and not r.out, 'required scan: the check before a direct push fails', r.out + r.err)
+    f.add('d.txt', 'four\n')
+    r = f.run('commit', '--require-scan', 'main', 'four', '--', 'd.txt', env=none)
+    t.expect(r.rc == 2, 'required scan: not an option of commit, which publishes nothing', r.err)
+    old = f.git('rev-parse', 'task')
+    f.git('checkout', '-q', 'task'), f.git('push', '-q', 'origin', 'task'), f.git('commit', '-q', '--amend', '-m', 'again')
+    for order in (('--require-scan', '--replace', old), ('--replace', old, '--require-scan')):
+        r = f.push(*order, **broken)
+        t.expect(r.rc != 0 and f.tip() == old and 'Nothing was pushed' in r.err, f'required scan: with --replace too ({order[0]} first)', r.err)
 
 
 def teammate(f):
@@ -312,7 +346,7 @@ def replace(t: Section) -> None:
         f.git('commit', '-q', '--amend', '-m', 'second'), f.git('remote', 'set-url', 'origin', url)
         tools = f.path + '-tools'
         stub(tools + '/ssh', f'for a; do :; done\nexec ${{a%% *}} "{f.remote}"\n')
-        stub(tools + '/gh', f'[ "$*" = "api repos/me/app/branches/task --jq .protected" ] || exit 1\n{answer}\n')
+        stub(tools + '/gh', f'[ "$*" = "api --hostname github.com repos/me/app/branches/task --jq .protected" ] || exit 1\n{answer}\n')
         r = f.push('--replace', old, url=url, path=[tools], env={'GIT_SSH_COMMAND': tools + '/ssh'})
         t.expect((r.rc == 0) == allowed and f.tip() == (f.head() if allowed else old), f"replace: {name} branch on GitHub is {'replaced' if allowed else 'refused'}", r.err)
 

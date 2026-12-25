@@ -133,3 +133,10 @@ def run(t: Section) -> None:
         r = t.run(["node", os.path.join(t.root, "tests/fixtures/pi-command-check.mjs"), folder + "/pi/command-check.ts", repo, kind],
                   env={"XDG_CONFIG_HOME": folder + "/config", "CHECK_CALLS": folder + "/calls"}, merge=True)
         t.expect(r.rc == 0, f"command check: the Pi extension, script {kind}" + ("" if kind == "works" else ": commands and results are untouched"), r.out)
+    # After an update the folder it was loaded from may be gone: it uses the current one.
+    gone = t.path("pi-gone")
+    shutil.copytree(os.path.join(t.root, "pi"), gone + "/pi")
+    write(repo + "/a.txt", "updated")
+    r = t.run(["node", os.path.join(t.root, "tests/fixtures/pi-command-check.mjs"), gone + "/pi/command-check.ts", repo, "works"],
+              env={"XDG_CONFIG_HOME": gone + "/config", "UPDATED_HOME": t.path("pi-works"), "CHECK_CALLS": gone + "/calls"}, merge=True)
+    t.expect(r.rc == 0, "command check: the Pi extension, after an update that removed its old folder", r.out)

@@ -17,7 +17,7 @@ On exit 0, `<project>` is the folder on the `project:` line. Scope Agent Vault s
 
 | Exit | Do |
 |---|---|
-| 0 | Continue below. Read further vault notes only when `CONTEXT.md` or the record routes you there. If the output has an `identity: record …` line, run that command now (it records the project's first commit for the checkout the user already confirmed; no question needed). |
+| 0 | Continue below. Read further vault notes only when `CONTEXT.md` or the record routes you there. If the output has an `identity: record …` line, run that command now, unless the request is read-only (it records the project's first commit for the checkout the user already confirmed; no question needed). |
 | 2 | Not onboarded. Every project was already checked; do not open other project folders. If the output lists a `moved?` project, ask whether this checkout is that project moved or re-cloned (the `vial-onboard` skill rebinds it). An `identity-mismatch` line means a project records this path but this is a different repository: do not read that project; tell the user. Otherwise tell the user and offer to onboard with the `vial-onboard` skill. Write nothing to the vault without their yes. |
 | 3 | Not a Git checkout: work without a record and say so. |
 | 4 | Several projects claim this checkout: stop and ask. |

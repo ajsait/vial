@@ -27,7 +27,13 @@ def run(t: Section) -> None:
     os.rename(app, moved)
     lo = t.bash(loc, lv2, moved, merge=True)
     on = t.bash(onb, lv2, "--id", "app", moved, merge=True)
+    new = t.bash(onb, lv2, "--id", "app-new", moved, merge=True)   # onboarded as a new project by mistake: the note's two steps, in order
+    note = new.out.find(f"ask the user to delete {lv2}/app-new (you never do), then use --rebind <id>")
+    early = t.bash(onb, lv2, "--rebind", "app", moved).rc
+    shutil.rmtree(f"{lv2}/app-new")
     rc3 = t.bash(onb, lv2, "--rebind", "app", moved).rc
+    t.expect(new.rc == 0 and note >= 0 and early == 11 and rc3 == 0, "onboard: a moved project onboarded as a new one: the note's steps, in their order, rebind it",
+             f"rc={new.rc}/{early}/{rc3} {new.out}")
     t.expect(lo.rc == 2 and f"moved?: {lv2}/app" in lo.out and on.rc == 4 and "--rebind app" in on.out and rc3 == 0
              and t.bash(loc, lv2, moved).rc == 0 and os.path.isfile(f"{lv2}/app/tasks/note.md"),
              "onboard: a moved repository is hinted, named, and rebound to its project with its knowledge",

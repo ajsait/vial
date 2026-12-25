@@ -2,9 +2,11 @@
 # Merge a GitHub pull request only if it is exactly the verified head and every merge
 # condition holds; then confirm the merge from the remote. Never bypasses protections.
 #
-# Usage: merge-guard.sh <pr> <full-expected-head-sha> [--method squash|merge|rebase] [--subject <text>]
+# Usage: merge-guard.sh <pr> <full-expected-head-sha> --base <branch> [--method squash|merge|rebase] [--subject <text>]
 #                       [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...] [--allow-untested]
 #
+# --base names the branch the user approved the merge into. The host can move a PR to another one, for example when the
+# branch it was stacked on is deleted.
 # --require-check names a check that must have passed on this head, as the host lists it: absent, skipped or neutral is
 # not a pass. Other skipped checks are only listed: many projects skip jobs on purpose.
 # --method defaults to squash: pass the method the project asks for. --subject sets the merge or
@@ -21,12 +23,13 @@
 #      current conversation, or their answer recorded in the project's policy.md; never a repository file)
 #   8  review blocking: changes requested, approval required or unknown decision
 #   9  merge not confirmed by the remote (for example queued or rejected)
-#  10  checks could not be read
+#  10  checks could not be read, or --actions-required was given although they can be
 #  11  a required workflow is absent although every run on the head has finished (misnamed or not triggered)
 #  12  --allow-no-checks, but the host shows signs of CI (workflow files, or statuses or check runs on the base) that no
 #      --not-pr-ci names; they are listed. Name one, exactly as listed, only when the user has said that it does not
 #      check pull requests. The guard does not read the workflow files.
 #  13  a check or workflow that must pass was skipped, neutral or (a check) absent; or every check was skipped
+#  14  the PR targets another branch than --base names
 #
 # --allow-untested lets a head merge although no check passed on it (7: none ran, for example a workflow that ignores
 # documentation; 13: all were skipped): only when the user says so for this head, in the current conversation.
@@ -39,42 +42,49 @@
 # not replace branch protection on the host. The guard also cannot see Vial's independent review:
 # the caller must confirm that review covered the expected SHA before calling it.
 set -u
-usage() { echo "usage: merge-guard.sh <pr> <full-expected-head-sha> [--method squash|merge|rebase] [--subject <text>] [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...] [--allow-untested]" >&2; exit 2; }
+usage() { echo "usage: merge-guard.sh <pr> <full-expected-head-sha> --base <branch> [--method squash|merge|rebase] [--subject <text>] [--require-check <name>]... [--actions-required <workflow>]... [--allow-no-checks [--not-pr-ci <name>]...] [--allow-untested]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 pr=$1 expected=$2; shift 2
 printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || { echo "merge-guard: expected head must be a full commit SHA" >&2; exit 2; }
-method=squash allow_no_checks=0 allow_untested=0 required_checks='' required_workflows='' not_pr_ci='' subject='' has_subject=0
+method=squash allow_no_checks=0 allow_untested=0 required_checks='' required_workflows='' not_pr_ci='' subject='' has_subject=0 target=''
 nl='
 '
 while [ $# -gt 0 ]; do
   case $1 in
+    --base) [ $# -ge 2 ] || usage; target=$2; shift 2 ;;
     --method) [ $# -ge 2 ] || usage; method=$2; shift 2 ;;
     --subject) [ $# -ge 2 ] || usage; subject=$2; has_subject=1; shift 2 ;;
     --require-check) [ $# -ge 2 ] && [ -n "$2" ] || usage; required_checks="$required_checks$2$nl"; shift 2 ;;
-    --actions-required) [ $# -ge 2 ] || usage; required_workflows="$required_workflows$2$nl"; shift 2 ;;
+    --actions-required) [ $# -ge 2 ] && [ -n "$2" ] || usage; required_workflows="$required_workflows$2$nl"; shift 2 ;;
     --allow-no-checks) allow_no_checks=1; shift ;;
     --allow-untested) allow_untested=1; shift ;;
     --not-pr-ci) [ $# -ge 2 ] && [ -n "$2" ] || usage; not_pr_ci="$not_pr_ci$2$nl"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+[ -n "$target" ] || usage
 [ -z "$not_pr_ci" ] || [ "$allow_no_checks" -eq 1 ] || { echo "--not-pr-ci needs --allow-no-checks" >&2; exit 2; }
 case $method in squash|merge|rebase) ;; *) echo "bad --method: $method" >&2; exit 2 ;; esac
 [ "$has_subject" -eq 0 ] || { [ -n "$subject" ] && [ "$method" != rebase ]; } || { echo "--subject needs a non-empty title and --method squash or merge" >&2; exit 2; }
 say() { printf 'merge-guard: %s\n' "$*" >&2; }
 
-view=$(gh pr view "$pr" --json state,headRefOid,isDraft,mergeable,reviewDecision,baseRefOid,url \
+view=$(gh pr view "$pr" --json state,headRefOid,isDraft,mergeable,reviewDecision,baseRefOid,url,baseRefName \
   --jq 'def review:
           if has("reviewDecision") and (.reviewDecision == null or .reviewDecision == "") then "NONE"
           elif .reviewDecision == "APPROVED" or .reviewDecision == "CHANGES_REQUESTED" or .reviewDecision == "REVIEW_REQUIRED"
           then .reviewDecision else "UNKNOWN" end;
-        [.state, .headRefOid, (.isDraft|tostring), .mergeable, review, .baseRefOid, .url]
+        [.state, .headRefOid, (.isDraft|tostring), .mergeable, review, .baseRefOid, .url, .baseRefName]
         | if any(.[]; tostring | test("[|\r\n]")) then error("invalid PR field") else join("|") end') || { say "cannot read PR $pr"; exit 4; }
-IFS='|' read -r state head draft mergeable review base url <<EOF
+IFS='|' read -r state head draft mergeable review base url into <<EOF
 $view
 EOF
+# The PR's own repository: a PR given by its address can be in another one than this checkout's.
+host=$(printf '%s\n' "$url" | sed -n 's|^https://\([^/]*\)/[^/]*/[^/]*/pull/[0-9]*$|\1|p')
+repo=$(printf '%s\n' "$url" | sed -n 's|^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$|\1|p')
 [ "$state" = "OPEN" ] || { say "PR $pr is $state"; exit 4; }
 [ "$draft" = "false" ] || { say "PR $pr is a draft"; exit 4; }
+on_target() { [ "$1" = "$target" ] || { say "PR $pr targets $1, not $target; ask the user before merging into another branch"; exit 14; }; }
+on_target "$into"
 [ "$head" = "$expected" ] || { say "head moved: PR head is $head, expected $expected"; exit 3; }
 case $mergeable in
   MERGEABLE) ;;
@@ -96,8 +106,6 @@ denied() { grep -Eqi 'not accessible|forbidden|HTTP 40[13]' "$err"; }
 # statuses and check runs on the base (those of GitHub Actions come from the workflow files). Asks the PR's own repository.
 # Returns 1 when the host cannot tell; a 404 means no workflows folder only once that commit has been read.
 ci_signs() {
-  host=$(printf '%s\n' "$url" | sed -n 's|^https://\([^/]*\)/[^/]*/[^/]*/pull/[0-9]*$|\1|p')
-  repo=$(printf '%s\n' "$url" | sed -n 's|^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$|\1|p')
   [ -n "$host" ] && [ -n "$repo" ] && [ -n "$base" ] || { echo "cannot resolve the PR's repository or base commit" >"$err"; return 1; }
   one='if test("[\r\n]") then error("a name with a line break") else . end'
   for ref in "$head" "$base"; do
@@ -117,13 +125,15 @@ named() { NAME=$1 awk '{ i = index($0, "|") } substr($0, i + 1) == ENVIRON["NAME
 # Every check is read once, for the decision when the host requires none, --require-check and the list of skipped ones.
 if buckets=$(read_checks --required) && { all=$(read_checks) || [ -n "$buckets" ]; }; then
   source="checks"
+  [ -z "$required_workflows" ] || { say "checks can be read, so --actions-required is not looked at: name each required check with --require-check instead"; exit 10; }
   [ -n "$all" ] || [ -z "$buckets" ] || [ -z "$required_checks" ] || { say "cannot read checks: $(cut -c1-200 "$err" | head -n 1)"; exit 10; }
   all=${all:-$buckets} buckets=${buckets:-$all}
 elif denied; then
   [ -n "$required_workflows" ] || { say "checks are unreadable with these credentials; pass --actions-required <workflow> for each required check"; exit 10; }
   [ -z "$required_checks" ] || { say "checks are unreadable with these credentials, so --require-check cannot be confirmed"; exit 10; }
   source="Actions runs for $head" all=''
-  runs=$(gh run list --commit "$head" --json name,status,conclusion --jq '.[] |
+  [ -n "$host" ] && [ -n "$repo" ] || { say "cannot tell which repository PR $pr is in"; exit 10; }
+  runs=$(gh run list -R "$host/$repo" --commit "$head" --limit 100 --json name,status,conclusion --jq '.[] |
     (if .status != "completed" then "pending"
                    elif .conclusion == "success" then "pass"
                    elif (.conclusion == "skipped" or .conclusion == "neutral") then "skipping"
@@ -190,14 +200,18 @@ case $review in
   *) say "unrecognised review decision; check the host before merging"; exit 8 ;;
 esac
 
-say "merging PR $pr at $head ($method)"
+# Again, as late as possible: reading the checks takes a while, and gh can pin the head for the merge but not the target.
+into=$(gh pr view "$pr" --json baseRefName --jq .baseRefName) || { say "cannot read PR $pr"; exit 4; }
+on_target "$into"
+say "merging PR $pr at $head into $target ($method)"
 if [ "$has_subject" -eq 1 ]; then
   gh pr merge "$pr" "--$method" --subject "$subject" --match-head-commit "$head" || { say "merge command failed"; exit 9; }
 else
   gh pr merge "$pr" "--$method" --match-head-commit "$head" || { say "merge command failed"; exit 9; }
 fi
-result=$(gh pr view "$pr" --json state,mergeCommit --jq '[.state, (.mergeCommit.oid // "")] | join("|")')
+result=$(gh pr view "$pr" --json state,mergeCommit,baseRefName --jq '[.state, (.mergeCommit.oid // ""), .baseRefName] | join("|")')
 case $result in
-  MERGED\|?*) echo "merged: PR $pr head $head merge-commit ${result#MERGED|}"; exit 0 ;;
+  MERGED\|?*\|"$target") result=${result#MERGED|}; echo "merged: PR $pr head $head merge-commit ${result%%|*}"; exit 0 ;;
+  MERGED\|?*\|*) say "PR $pr was merged into ${result##*|}, not $target: it was moved while merging. Tell the user"; exit 9 ;;
   *) say "remote does not show PR $pr as merged ($result)"; exit 9 ;;
 esac

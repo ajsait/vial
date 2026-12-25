@@ -15,6 +15,7 @@ if [ -n "$options" ] && [ $# -gt 4 ]; then
   shift 4
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || fail "$usage"
+    case $1 in *' '*) fail "$usage" ;; esac   # two names in one argument would match the list below
     case $options in *" $1 "*) ;; *) fail "$usage" ;; esac
     case " $seen " in *" $1 "*) fail "$1 given twice" ;; esac
     case $options in *" $2 "*) fail "$1 needs a value" ;; esac

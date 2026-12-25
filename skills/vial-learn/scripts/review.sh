@@ -156,7 +156,7 @@ for f in "${files[@]+"${files[@]}"}"; do
   case $f in "$vault"/proposals/*.md) ;; *) continue ;; esac
   case ${f#"$vault"/proposals/} in */*) continue ;; esac
   s=$(field "$f" status)
-  case $s in proposed|approved|'adopted in part') ;; *) continue ;; esac
+  case $s in proposed|approved|'adopted in part'|'adopted in part'[\ \(\;:]*) ;; *) continue ;; esac   # as in proposal.sh
   age=$(days_since "$(field "$f" updated)")
   [ -n "$age" ] || age=$(days_since "$(field "$f" created)")
   [ -n "$age" ] && [ "$age" -gt "$STALE_PROPOSAL_DAYS" ] && { say "$(rel "$f"): $s, unchanged for ${age} days"; n=$((n + 1)); }

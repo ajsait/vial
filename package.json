@@ -1,6 +1,6 @@
 {
   "name": "vial",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Portable engineering method for coding agents: durable task state in a Markdown Agent Vault, evidence-based verification, governed delivery and learning.",
   "license": "MIT",
