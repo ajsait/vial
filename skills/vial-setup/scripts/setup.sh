@@ -298,7 +298,7 @@ if [ "$mode" = status ]; then
   elif claude_dir_entry "$v"; then say "info     Claude Code: the Agent Vault is in additionalDirectories but its Edit rule is missing (if Vial should be set up for Claude Code, run setup)"
   elif command -v claude >/dev/null 2>&1; then say "info     Claude Code: installed, Vial not set up for it"; fi
   if command -v pi >/dev/null 2>&1; then if package_pi; then say "ok       Pi: Vial package installed"; else say "info     Pi: Vial package not installed"; fi; fi
-  if command -v gitleaks >/dev/null 2>&1; then say "ok       Gitleaks: scans for secrets before each commit and push"
+  if command -v gitleaks >/dev/null 2>&1; then say "ok       Gitleaks: scans changes for secrets before they are committed or pushed"
   else say "info     Gitleaks not installed: commits and pushes are not scanned for secrets (recommended, not needed; Vial installs none)"; fi
   o=$(overlaps); if [ -n "$o" ]; then say "warning  other skill packs whose working rules may pull against Vial's (left alone):"; printf '%s\n' "$o" | sed 's/^/           /'; fi
   say "not run  discovery by a session: start the agent and ask which vial-* skills it has"
@@ -335,6 +335,8 @@ copy_first() { # copy_first <file>: the copy step, once per file
 copied='' prefs_new=no
 append_rule="if the file's last line has no line ending, add one first"
 own_git='unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY'   # what the caller's shell may hold
+# Before git add: a file that is staged in one version and changed since would lose the staged one.
+one_version='{ ! git status --porcelain | grep "^[^ ?][^ ]" || { echo "Stopped, nothing was changed: these files are staged in one version and changed since. Ask the user which version counts." >&2; false; }; }'
 vault_commit() { # vault_commit <message> <files>: a commit through Vial's own script, which scans for secrets first
   local who='' at=/
   if [ -e "$vault/.git" ]; then at=$vault; fi
@@ -454,7 +456,7 @@ END TEXT
       fi
     done
     if [ "$git_on" = yes ] && { [ ! -e "$vault/.git" ] || ! has_commit "$vault"; }; then
-      emit "Make the Agent Vault its own repository: ($own_git && cd \"$vault\" && git init -q && git add -- CONTEXT.md user/preferences.md && $(vault_commit 'Agent Vault: initial files' 'CONTEXT.md user/preferences.md'))   (if the commit fails, stop and tell the user why)"
+      emit "Make the Agent Vault its own repository: ($own_git && cd \"$vault\" && git init -q && $one_version && git add -- CONTEXT.md user/preferences.md && { $(vault_commit 'Agent Vault: initial files' 'CONTEXT.md user/preferences.md') || { git reset -q; false; }; })   (if the commit fails, stop and tell the user why)"
     fi
 
   fi
@@ -491,7 +493,7 @@ END TEXT
   if [ "$recorded" != "$vault" ]; then copy_first "$config"; emit "Write $vault as the only line of $config (mkdir -p \"$config_dir\" first)."; fi
   if [ "$backup" != no ]; then
     if [ "$autocommit" = no ]; then note "with automatic commits off, the backup holds what is committed today; later notes reach it only when the user commits and pushes them"; fi
-    if [ -n "$(ls -A "$vault" 2>/dev/null)" ]; then emit "Ask the user whether everything in the Agent Vault that is not committed yet (show them: git -C \"$vault\" status --short --untracked-files=all) may be committed, so that the backup holds it. If yes: ($own_git && cd \"$vault\" && git add -A && { git diff --cached --quiet || $(vault_commit 'Agent Vault: notes so far' .) || { git reset -q; false; }; })   (if it names possible secrets, nothing was committed: settle each one with the user, then run it again). If no: tell them that those files are not in the backup."; fi
+    if [ -n "$(ls -A "$vault" 2>/dev/null)" ]; then emit "Ask the user whether everything in the Agent Vault that is not committed yet (show them: git -C \"$vault\" status --short --untracked-files=all) may be committed, so that the backup holds it. If yes: ($own_git && cd \"$vault\" && $one_version && git add -A && { git diff --cached --quiet || $(vault_commit 'Agent Vault: notes so far' .) || { git reset -q; false; }; })   (if it names possible secrets, nothing was committed: settle each one with the user, then run it again). If no: tell them that those files are not in the backup."; fi
     emit "Back up the Agent Vault to the private GitHub repository $backup, created if it does not exist. Unless gh uses ssh, this also sets in the Agent Vault's own Git settings that gh answers for GitHub's password. Run this on its own, and check that it prints backup ok; if it does not, tell the user what it says and do not finish it by hand: bash $here/backup.sh $backup"
   fi
   if [ "$n" -gt 0 ]; then case $out in *"$toml"*|*"$claude_settings"*) check_files ;; *) aux "Run: bash $here/setup.sh status" ;; esac; fi

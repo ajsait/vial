@@ -28,15 +28,25 @@ branch=$(git symbolic-ref -q --short HEAD) || stop 'the Agent Vault has no branc
 [ -z "$(git remote)" ] || stop 'the Agent Vault already has a remote'
 command -v gh > /dev/null || stop 'the GitHub CLI (gh) is not installed'
 
-# The notes' whole history goes out. Best effort, as in scan-write.sh: only a finding stops.
-if ! command -v gitleaks > /dev/null; then echo 'Not scanned for secrets: Gitleaks is not installed. Tell the user.' >&2
+# The notes' whole history goes out. Best effort, as in scan-write.sh: only a finding stops, unless the user's own line
+# about pushes (setup's before 1.1.0) asks for a passing scan.
+not_scanned() {
+  ! LC_ALL=C grep -aEqs '^- Agent Vault: push (the )?Agent Vault.*only after a passing secret scan' user/preferences.md ||
+    stop "the user's line in user/preferences.md allows pushing the Agent Vault only after a passing secret scan, and $1"
+  echo "Not scanned for secrets: $1. Tell the user." >&2
+}
+if ! command -v gitleaks > /dev/null; then not_scanned 'Gitleaks is not installed'
 else
+  log=$(mktemp) || stop 'cannot create a temporary file'
   rc=0; found=$(gitleaks git . --redact --no-banner --no-color --exit-code 3 --report-path - --report-format template \
-    --report-template <(printf '%s' '{{range .}}  {{.File}}, line {{.StartLine}}, rule {{.RuleID}}, commit {{printf "%.7s" .Commit}}; its entry: {{.Fingerprint}}{{"\n"}}{{end}}') 2> /dev/null < /dev/null) || rc=$?
+    --report-template <(printf '%s' '{{range .}}  {{.File}}, line {{.StartLine}}, rule {{.RuleID}}, commit {{printf "%.7s" .Commit}}; its entry: {{.Fingerprint}}{{"\n"}}{{end}}') 2> "$log" < /dev/null) || rc=$?
+  # It can say that it failed and still exit 0.
+  if [ "$rc" = 0 ] && sed $'s/\033\\[[0-9;]*m//g' "$log" | grep ' ERR ' > /dev/null; then rc='0, with an error'; fi
+  rm -f "$log"
   case $rc in
     0) ;;
     3) stop "Gitleaks found possible secrets in the notes or their history. Ask the user about each one:"$'\n'"$found" ;;
-    *) echo "Not scanned for secrets: Gitleaks could not run (exit code $rc). Tell the user." >&2 ;;
+    *) not_scanned "Gitleaks could not run (exit code $rc)" ;;
   esac
 fi
 

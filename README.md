@@ -28,7 +28,7 @@ Start a new session in a project and ask the agent to onboard it. The [setup gui
 
 Requirements: macOS (tested; Linux and WSL should work but are not tested), Git, bash 3.2 or later, and Pi or Claude Code. Delivery through GitHub also uses `gh`.
 
-Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks). If it is installed, Vial scans for secrets before each commit and push, and asks you about anything it finds. The scan catches common mistakes; it is not a guarantee. Without it, Vial commits and pushes and tells you that nothing was scanned, unless your project requires a scan before publishing: then the agent is told to stop.
+Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks). If it is installed, Vial scans your changes for secrets before it commits or pushes them, and asks you about anything it finds. The scan catches common mistakes; it is not a guarantee. Without it, Vial commits and pushes and tells you that nothing was scanned, unless your project requires a scan before publishing: then the agent is told to stop.
 
 ## What is tested
 

@@ -76,7 +76,7 @@ class Repo:
 
 
 def run(t: Section) -> None:
-    parts = [writes, vault, replace]
+    parts = [writes, vault, replace, tag]
     if shutil.which('gitleaks'):
         parts += [findings, unscanned]
     else:
@@ -349,6 +349,27 @@ def replace(t: Section) -> None:
         stub(tools + '/gh', f'[ "$*" = "api --hostname github.com repos/me/app/branches/task --jq .protected" ] || exit 1\n{answer}\n')
         r = f.push('--replace', old, url=url, path=[tools], env={'GIT_SSH_COMMAND': tools + '/ssh'})
         t.expect((r.rc == 0) == allowed and f.tip() == (f.head() if allowed else old), f"replace: {name} branch on GitHub is {'replaced' if allowed else 'refused'}", r.err)
+
+
+def tag(t: Section) -> None:
+    """The command that vial-deliver gives for a tag, run as it stands there."""
+    text = Path(t.root, 'skills/vial-deliver/SKILL.md').read_text()
+    line = next(x for x in text.splitlines() if '**A tag that the user asked for:**' in x)
+    given = next(x for x in line.split('`') if 'git push' in x)
+    for name, more, goes in (('to the intended repository', (), True), ('a second push address', ('--add',), False), ('another push address', (), False)):
+        f = Repo(t, 'tag-' + name.replace(' ', '-'))
+        other = t.path('tag-elsewhere-' + name.replace(' ', '-'))
+        f.git('init', '-q', '--bare', other)
+        if not goes:
+            if more:
+                f.git('config', '--add', 'remote.origin.pushurl', f.remote)
+            f.git('config', *more, 'remote.origin.pushurl', other)
+        f.git('tag', 'v1', 'main'), f.git('tag', 'v2', 'main')
+        f.git('config', 'remote.origin.push', '+refs/tags/v1:refs/tags/else')   # the command says where the tag goes, not this
+        r = t.run([shutil.which('bash'), '-c', given.replace('<tag>', 'v1').replace('<expected-origin-URL>', f.remote)], env=ENV, cwd=f.path)
+        there = f.git('tag', cwd=f.remote)
+        t.expect((r.rc == 0) == goes and there == ('v1' if goes else '') and not f.git('for-each-ref', cwd=other) and ('refs/tags/v1' in r.out) == goes,
+                 f"tag: {name}: {'that tag alone arrives, and it is shown' if goes else 'nothing goes anywhere'}", given + r.out + r.err)
 
 
 def vault(t: Section) -> None:

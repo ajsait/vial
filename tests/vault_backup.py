@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .harness import Section, read, stub
 from .scan_write import KEY, KEY2, TOKEN, Repo
-from .setup_plan import AUTOCOMMIT, AUTOPUSH, Setup
+from .setup_plan import AUTOCOMMIT, AUTOPUSH, OLD_AUTOPUSH, Setup
 
 NAME = "me/agent-vault"
 URL = f"git@github.com:{NAME}.git"
@@ -112,6 +112,16 @@ def create(t: Section) -> None:
         again = h.backup()
         t.expect(r.rc == 1 and len(entries) == 1 and entries[0].startswith(h.git("rev-parse", "HEAD~1") + ":old.md:") and "old.md, line 2" in r.err and TOKEN not in r.err and again.rc == 0 and h.tip() == h.git("rev-parse", "HEAD"),
                  "backup: a finding in the history stops it, and the entry it names lets it through", r.err + again.err)
+    # Setup's line before 1.1.0 allows pushes only after a passing scan, and the first backup is a push too.
+    broken = 'echo "ERR failed to scan" | sed "s/^/1:00PM /" >&2\n'
+    for how, scanner, line, goes in (("fails", "exit 1\n", OLD_AUTOPUSH, False), ("breaks but exits 0", broken, OLD_AUTOPUSH, False), ("passes", "exit 0\n", OLD_AUTOPUSH, True),
+                                     ("breaks but exits 0", broken, AUTOPUSH, True)):
+        old = line == OLD_AUTOPUSH
+        h = Hub(t, f"backup-scan-{how.replace(' ', '-')}-{old}")
+        h.note("user/preferences.md", line + "\n"), stub(h.bin + "/gitleaks", scanner)
+        r = h.backup()
+        t.expect((r.rc == 0) == goes == (h.tip() == h.git("rev-parse", "HEAD")) and ("only after a passing secret scan" in r.err) == (not goes) and ("Not scanned" in r.err) == (goes and not old)
+                 and (goes or not h.log() and not h.git("remote")), f"backup: the scan {how}, the user's line {'asks' if old else 'does not ask'} for a passing one", r.out + r.err)
     # The push arrives, the answer does not, and then nobody answers: neither "backed up" nor "nothing was backed up" is known.
     h = Hub(t, "backup-lost-answer")
     stub(h.bin + "/ssh", f'for a; do :; done\n[ ! -f "{h.hub}/gone" ] || exit 1\nexec ${{a%% *}} "{h.hub}/repo.git"\n')
@@ -276,6 +286,12 @@ def commit_step(t: Section, s: Setup) -> None:
     r, again = do(cmd, home), do(cmd, home)
     t.expect(r.rc == 0 and again.rc == 0 and t.git(vault, "status", "--porcelain").strip() == "" and t.git(vault, "rev-list", "--count", "HEAD").strip() == "2",
              "setup: without it they are committed, also with no Git name set, and a second run has nothing to do", r.out + r.err + again.err)
+    # A version that is only staged is in no file: neither git add nor the reset after a stop may drop it.
+    Path(vault, "more.md").write_text("only staged\n"), t.git(vault, "add", "more.md"), Path(vault, "more.md").write_text("later\n")
+    Path(vault, "a note.md").write_text("one\n" + KEY)
+    r = do(cmd, home)
+    t.expect(r.rc != 0 and "more.md" in r.out and "which version counts" in r.err and t.git(vault, "show", ":more.md").strip() == "only staged" and t.git(vault, "rev-list", "--count", "HEAD").strip() == "2",
+             "setup: a file staged in one version and changed since stops the step, and both versions are still there", r.out + r.err)
     home = t.path("commit-adopted")
     vault = home + "/Documents/AgentVault"
     os.makedirs(home), s.agent_does(home, vault), shutil.rmtree(vault + "/.git")
@@ -283,6 +299,10 @@ def commit_step(t: Section, s: Setup) -> None:
     clean = prefs.read_text()
     prefs.write_text(clean + KEY), Path(vault, "other.md").write_text("x\n")
     cmd = command(home, "Make the Agent Vault its own repository", "--git", "yes")
+    t.run(["git", "init", "-q", vault]), prefs.write_text("only staged\n"), t.git(vault, "add", "user/preferences.md"), prefs.write_text(clean + KEY)
+    r = do(cmd, home)
+    t.expect(r.rc != 0 and "which version counts" in r.err and t.git(vault, "show", ":user/preferences.md").strip() == "only staged", "setup: nor does an adopted folder's first commit drop it", r.out + r.err)
+    shutil.rmtree(vault + "/.git")
     r = do(cmd, home)
     first = t.run(["git", "-C", vault, "rev-parse", "-q", "--verify", "HEAD"]).rc
     prefs.write_text(clean)
