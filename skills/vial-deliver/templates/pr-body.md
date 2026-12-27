@@ -13,7 +13,7 @@
 Verified at `<full head SHA>`.
 
 - **Before:** <the failing test, output or behaviour on the base; if there is nothing to compare (docs, a refactor, a new feature), what you observed instead>
-- **After:** <the same check passing, the project's required checks and any evaluations run, each with its result>
+- **After:** <the same check passing, the project's required checks and any evaluations run, each with its result; with an independent review, every finding that stays open, with the reviewer's own rating, except a security weakness that is not public yet: tell only the user>
 
 ## Not verified
 

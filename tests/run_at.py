@@ -4,7 +4,7 @@ import shutil
 
 from typing import Optional
 
-from .harness import Result, Section, read, write
+from .harness import Result, Section, programs_started, read, write
 
 
 def run(t: Section) -> None:
@@ -29,6 +29,7 @@ def run(t: Section) -> None:
     write(f"{v}/untracked.txt", "new\n")
     exported(t, runat)
     overlays(t, runat)
+    many_files(t, runat)
     before = state()
     r = at("HEAD", "--with", "tests", "--", "sh", "tests/check.sh")
     t.expect(r.rc == 1 and r.out == "MISMATCH", "run-at: new test fails on the base revision (the test's own assertion)",
@@ -125,6 +126,16 @@ def run(t: Section) -> None:
     t.expect(rc == 66, "run-at --patch: a patch that does not apply exits 66", f"rc={rc}", fail_name="run-at --patch: bad patch")
     rc = at("--worktree", "--", "sh", "-c", 'echo tampered >> "$VTOP/untracked.txt"', env={"VTOP": v}).rc
     t.expect(rc == 67, "run-at: a run that changes the working tree exits 67", f"rc={rc}", fail_name="run-at: guard")
+    part = t.init(t.path("part-staged"))
+    for text in ("one\n", "two\n"):
+        write(f"{part}/a.txt", text)
+        t.git(part, "add", "a.txt")
+        if text == "one\n":
+            t.git(part, "commit", "-qm", "one")
+    write(f"{part}/a.txt", "three\n")
+    stage = f"cd '{part}' && printf 'four\\n' > a.txt && git add a.txt && printf 'three\\n' > a.txt"
+    rc = at("HEAD", "--", "bash", "-c", stage, cwd=part).rc
+    t.expect(rc == 67, "run-at: so does a run that changes only what is staged of a file", f"rc={rc}")
     write(f"{v}/untracked.txt", "new\n")
     rc = at("--worktree", "--", "sh", "-c", 'git -C "$VTOP" stash -q -u', env={"VTOP": v}).rc
     t.git(v, "stash", "pop", "-q")
@@ -218,3 +229,38 @@ def overlays(t: Section, runat: str) -> None:
     t.expect(got.rc == 0 and got.out == "lib", "run-at: the command can link ignored dependencies into the copy", (got.rc, got.out, got.err[-200:]))
     got = t.bash(runat, "HEAD", "--with", "sub dir", "--", "cat", "sub dir/new.txt", cwd=f"{r}/tests")
     t.expect(got.rc == 0 and got.out == "new", "run-at: --with a folder, from a folder below the root", (got.rc, got.out, got.err[-200:]))
+
+
+def many_files(t: Section, runat: str) -> None:
+    """Files are copied and compared folder by folder: nothing is lost or changed, and more files in a folder do not mean more programs."""
+    r = t.init(t.path("many-files"))
+    names = ["-C", "@z", "._a", "a b/-x/g", "a b/h", "$(id)", "d/x*"]
+    for name in names:
+        write(f"{r}/{name}", f"{name}\n", 0o755 if name == "@z" else 0o640)
+    write(f"{r}/both.txt", "base\n")
+    t.git(r, "add", "-A")
+    t.git(r, "commit", "-q", "-m", "base")
+    t.git(r, "checkout", "-q", "-b", "other")
+    write(f"{r}/both.txt", "other\n")
+    t.git(r, "commit", "-q", "-a", "-m", "other")
+    t.git(r, "checkout", "-q", "-")
+    write(f"{r}/both.txt", "mine\n")
+    t.git(r, "commit", "-q", "-a", "-m", "mine")
+    t.git(r, "merge", "-q", "other", ok=False)   # in conflict: Git lists both.txt three times
+    look = "find . -name .git -prune -o -type f -exec cksum {} + | sort -k3; test -x ./@z"
+    here = t.run(look, cwd=r)
+    got = t.bash(runat, "--worktree", "--", "sh", "-c", look, cwd=r)
+    t.expect(got.rc == here.rc == 0 and got.out == here.out and len(got.lines) == len(names) + 1,
+             "run-at --worktree: every file arrives, odd names and a conflict included", (got.rc, got.out, here.out, got.err[-300:]))
+    for i in range(5):
+        write(f"{r}/d/sub-{i}/x.txt", "x\n")   # Git lists these between the files of d
+    few = [programs_started(t, runat, *start, "--", "true", cwd=r) for start in (["HEAD"], ["--worktree"])]
+    for i in range(600):
+        write(f"{r}/d/{i}.txt", f"{i}\n")
+        write(f"{r}/d/sub-{i % 5}.{i}.txt", "x\n")
+    t.git(r, "add", "d/1.txt", "d/sub-3.8.txt")
+    many = [programs_started(t, runat, *start, "--", "true", cwd=r) for start in (["HEAD"], ["--worktree"])]
+    t.expect(few[0] > 0 and many[0] == few[0] and many[1] <= few[1] + 3, "run-at: more files in the same folders do not start more programs", (few, many))
+    got = t.bash(runat, "--worktree", "--", "sh", "-c", 'ls d | wc -l | tr -d " "; cat d/599.txt; echo changed >> "$0/d/599.txt"', r, cwd=r)
+    t.expect(got.rc == 67 and got.out.split() == ["1206", "599"], "run-at: copies more than one batch, and still notices a change in the last file",
+             (got.rc, got.out, got.err[-300:]))

@@ -46,6 +46,11 @@ def run(t: Section) -> None:
     second = lambda s: (s.split("\n") + ["", ""])[1]  # noqa: E731
     hf = second(session_start(json.dumps({"cwd": app}, separators=(",", ":")), f"{pk}/h"))
     hn = second(session_start(json.dumps({"cwd": app}, separators=(",", ":")), f"{pk}/none"))
+    # Recorded, but the folder is gone (renamed, or its drive is not connected): not the same as never set up.
+    write(f"{pk}/gone/.config/vial/agent-vault", f"{pk}/AV gone\n")
+    hg = second(session_start(json.dumps({"cwd": app}, separators=(",", ":")), f"{pk}/gone"))
+    t.expect(hg.startswith(f"Agent Vault: missing: {pk}/AV gone is recorded") and "only if" in hg and "not set up" not in hg,
+             "packages: the session hook names a recorded Agent Vault that is not there", hg)
     lines = ho.split("\n")
     t.expect(f"Vial home: {root}" in lines and "Vial adds durable task state" in ho and any(ln.startswith("project: ") and ln.endswith("AV1/app") for ln in lines)
              and "locator exit: 0" in ho and hf == f"Agent Vault: {os.path.realpath(pk + '/AV2')}" and "not set up" in hn,

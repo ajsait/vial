@@ -122,7 +122,7 @@ class Section:
 
     def init(self, path: str, commit: Optional[str] = None, bare: bool = False) -> str:
         """git init path (with an empty commit if commit is a message); path."""
-        self.run(["git", "init", "-q", *(["--bare"] if bare else []), path])
+        self.run(["git", "init", "-q", "-b", "main", *(["--bare"] if bare else []), path])   # plain Git would call it master
         if commit:
             self.git(path, "commit", "-q", "--allow-empty", "-m", commit)
         return path
@@ -246,3 +246,16 @@ def snap(folder: str) -> str:
                 out.append(f"F {rel} {oct(st.st_mode)} {hashlib.sha256(open(p, 'rb').read()).hexdigest()}")
     return "\n".join(sorted(out))
 
+
+def programs_started(t: "Section", script: str, *args: str, cwd: str) -> int:
+    """How many outside programs the script starts, those of xargs included: stand-ins on PATH log a line and run the real one."""
+    folder = t.path("counting")
+    log = os.path.join(folder, "log")
+    os.makedirs(folder, exist_ok=True)
+    for name in "awk basename cat cksum cp cut date dirname find git grep head mkdir mktemp mv readlink rm sed sort tail tr wc xargs".split():
+        stub(os.path.join(folder, name), f'echo {name} >> "{log}"\nexec "{shutil.which(name)}" "$@"\n')
+    write(log, "")
+    r = t.bash(script, *args, cwd=cwd, path=[folder])
+    if r.rc:
+        raise RuntimeError(f"{script} failed while counting: {r.err.strip()}")
+    return len(read(log).splitlines())

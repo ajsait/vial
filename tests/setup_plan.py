@@ -27,7 +27,7 @@ class Setup:
         stub(f"{self.bin}/gitleaks", "exit 0\n")
 
     def env(self, home: str, xdg: str = "") -> dict:
-        return {"HOME": home, "XDG_CONFIG_HOME": xdg}
+        return {"HOME": home, "XDG_CONFIG_HOME": xdg, "CLAUDE_CONFIG_DIR": ""}   # never the settings of whoever runs the tests
 
     def st(self, home: str, *args: str, xdg: str = "", merge: bool = True) -> Result:
         """setup.sh args, as the skill runs it, in this home."""

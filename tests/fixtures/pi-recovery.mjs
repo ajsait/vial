@@ -69,6 +69,32 @@ test('vial-task linked from a user skills folder, next to an unrelated user skil
   for (let i = 0; i < 2; i++) assert.match(await prompt(), /^Pi\n\nVial installation changed/);
 });
 
+test('recorded Agent Vault that is not there, or never set up', async () => {
+  const root = resolve('vault-gone');
+  install(root, 'rules');
+  const saved = { VIAL_AGENT_VAULT: process.env.VIAL_AGENT_VAULT, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME };
+  try {
+    process.env.VIAL_AGENT_VAULT = `${root}/AV gone`;
+    const gone = await (await load(root))();
+    assert.ok(gone.includes(`\nAgent Vault: missing: ${root}/AV gone is recorded`) && gone.endsWith('rules'), gone.slice(0, 400));
+    assert.doesNotMatch(gone.slice(0, 400), /not set up/);
+    delete process.env.VIAL_AGENT_VAULT;
+    // The recorded line is taken as it is, as the session hook and setup do: another folder's name must not match it.
+    mkdirSync(`${root}/spaces/vial`, { recursive: true });
+    mkdirSync(`${root}/Notes`, { recursive: true });
+    writeFileSync(`${root}/spaces/vial/agent-vault`, `${root}/Notes \n`);
+    process.env.XDG_CONFIG_HOME = `${root}/spaces`;
+    assert.match(await (await load(root))(), /\nAgent Vault: missing: .*Notes  is recorded/);
+    process.env.XDG_CONFIG_HOME = process.env.HOME = `${root}/none`;
+    assert.match(await (await load(root))(), /\nAgent Vault: not set up /);
+    mkdirSync(`${root}/none/Documents`, { recursive: true });
+    writeFileSync(`${root}/none/Documents/AgentVault`, 'a file, never recorded');
+    assert.match(await (await load(root))(), /\nAgent Vault: not set up /);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+});
+
 test('unreadable Agent Vault location', async () => {
   const root = resolve('vault-config');
   install(root, 'rules');

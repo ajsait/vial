@@ -11,7 +11,7 @@ from .setup_plan import AUTOCOMMIT, AUTOPUSH, OLD_AUTOPUSH, Setup
 NAME = "me/agent-vault"
 URL = f"git@github.com:{NAME}.git"
 GH = """echo "$*" >> "$HUB/log"
-[ "$1 $2" != "api --hostname" ] || { [ "$3" = github.com ] || exit 1; shift 2; set -- api "${@:2}"; }
+[ "$1 $2" != "api --hostname" ] || { [ "$3" = github.com ] || exit 1; shift 3; set -- api "$@"; }
 case "$1 $2" in
   "config get") echo "${GH_PROTOCOL:-ssh}" ;;
   "repo view") [ ! -f "$HUB/broken" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
@@ -42,7 +42,7 @@ class Hub:
         self.note("CONTEXT.md", "# Agent Vault\n" if vault else "# Notes\n")
 
     def env(self, **more) -> dict:
-        return dict(HOME=self.home, XDG_CONFIG_HOME="", HUB=self.hub, GIT_SSH_COMMAND=self.bin + "/ssh", GIT_CONFIG_NOSYSTEM="1", **more)
+        return dict(HOME=self.home, XDG_CONFIG_HOME="", CLAUDE_CONFIG_DIR="", HUB=self.hub, GIT_SSH_COMMAND=self.bin + "/ssh", GIT_CONFIG_NOSYSTEM="1", **more)
 
     def git(self, *args, cwd=None, ok=True):
         r = self.t.run(["git", *args], cwd=cwd or self.vault, env=dict(HOME=self.home, GIT_CONFIG_NOSYSTEM="1", GIT_SSH_COMMAND=self.bin + "/ssh"))
@@ -114,7 +114,8 @@ def create(t: Section) -> None:
                  "backup: a finding in the history stops it, and the entry it names lets it through", r.err + again.err)
     # Setup's line before 1.1.0 allows pushes only after a passing scan, and the first backup is a push too.
     broken = 'echo "ERR failed to scan" | sed "s/^/1:00PM /" >&2\n'
-    for how, scanner, line, goes in (("fails", "exit 1\n", OLD_AUTOPUSH, False), ("breaks but exits 0", broken, OLD_AUTOPUSH, False), ("passes", "exit 0\n", OLD_AUTOPUSH, True),
+    for how, scanner, line, goes in (("fails", "exit 1\n", OLD_AUTOPUSH, False), ("breaks but exits 0", broken, OLD_AUTOPUSH, False),
+                                     ("ends early but exits 0", broken.replace("ERR", "FTL"), OLD_AUTOPUSH, False), ("passes", "exit 0\n", OLD_AUTOPUSH, True),
                                      ("breaks but exits 0", broken, AUTOPUSH, True)):
         old = line == OLD_AUTOPUSH
         h = Hub(t, f"backup-scan-{how.replace(' ', '-')}-{old}")
@@ -356,6 +357,9 @@ def push(t: Section) -> None:
     r = send(h, "push", "notes", h.git("rev-parse", "HEAD"))
     t.expect(r.rc != 0 and "only the default branch, main, may be pushed" in r.err and not h.git("rev-parse", "-q", "--verify", "refs/heads/notes", cwd=h.hub + "/repo.git", ok=False),
              "vault push: another branch than the default one is refused", r.err)
+    h.git("checkout", "-q", "-B", "other")
+    r = send(h, "push", "main", h.git("rev-parse", "main"))
+    t.expect(r.rc != 0 and "the checked-out branch is not main" in r.err, "vault push: main must be checked out", r.err)
     h = vault("worktree", "PRIVATE")
     h.git("worktree", "add", "-q", "-b", "side", h.home + "/side")
     r = t.bash(os.path.join(t.root, "skills/vial-deliver/scripts/scan-write.sh"), "push", "side", h.git("rev-parse", "HEAD"), URL, "main", env=h.env(), cwd=h.home + "/side", path=[h.bin])

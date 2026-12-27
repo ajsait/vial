@@ -16,11 +16,12 @@ jq, so the caller's own jq expressions run. State keys (written by tests/fake_ho
   retarget       the branch the PR is moved to while it merges; retarget_after_checks: once its checks have been read
   approval       the host requires an approval that the PR's author cannot give ({"origin": the bare repository, "seconds": n}): new PRs
                  say REVIEW_REQUIRED, `pr merge` is refused, and the user merges on the host n seconds after the PR's checks were first read
-  merge          disabled (default: a rehearsal refuses) | merged | queued | error
+  merge          disabled (default: a rehearsal refuses) | merged | queued | error | lost (merged, but the answer did not arrive) | other (someone else merged a newer commit)
   branch_rules   how main's protection reads (without it, those calls are unsupported): a list of rules | plan (GitHub's 403 in a
                  private repository whose plan has no protection) | denied (a token without access to it)
   hosted         the account example's repositories by name ({"visibility", "git": a bare repository}), for `repo view`,
                  `repo create` and their visibility; hosted_git: the bare repository of the next one created
+  issues         issues ({"number", "title", "body", "state", "author", "labels", "url", "comments"}), for `issue view`, `list`, `comment`, `close`
   track_origin   true (default): a PR's head is read from the current repository's `origin`; false: from the state
 """
 import json
@@ -244,9 +245,14 @@ def pr_merge(state: Dict[str, Any]) -> None:
         fail("GraphQL: Head branch was modified. Review and try the merge again.")
     if mode == "error":
         fail("merge failed")
-    if mode == "merged":
+    if mode in ("merged", "lost"):
         pr.update(state="MERGED", mergeCommit={"oid": "m3rg3c0mm1t"}, baseRefName=state.get("retarget", pr["baseRefName"]))
         save(state)
+    if mode == "other":
+        pr.update(state="MERGED", headRefOid="ffff456789abcdef0123456789abcdef01234567", mergeCommit={"oid": "m3rg3c0mm1t"})
+        save(state)
+    if mode in ("lost", "other"):
+        fail("Post https://api.github.com/graphql: read: connection reset by peer")
 
 
 RULES_ERRORS = {"plan": "Upgrade to GitHub Pro or make this repository public to enable this feature.",
@@ -402,6 +408,30 @@ elif cmd == "pr checks":
     pr = find(state, positional)
     checks_read(state, pr)
     pr_checks(state, pr)
+elif cmd.startswith("issue ") and "issues" in state:
+    number = (positional or "").rstrip("/").split("/")[-1].lstrip("#")
+    issue = next((i for i in state["issues"] if str(i["number"]) == number), None)
+    if cmd == "issue list":
+        want = (opt("--state") or "open").upper()
+        found = [i for i in state["issues"] if want in ("ALL", i["state"])]
+        if not emit(found):
+            print("\n".join(f'{i["number"]}\t{i["state"]}\t{i["title"]}' for i in found))
+    elif not issue:
+        fail(f"GraphQL: Could not resolve to an issue or pull request with the number of {number or 0}. (repository.issue)")
+    elif cmd == "issue view":
+        if not emit(issue):   # as gh prints it when its output is not a terminal: --comments shows the comments alone
+            comments = "\n".join(f'author:\t{c["author"]["login"]}\n--\n{c["body"]}\n--' for c in issue["comments"])
+            print(comments if "--comments" in args or "-c" in args else
+                  f'title:\t{issue["title"]}\nstate:\t{issue["state"]}\nauthor:\t{issue["author"]["login"]}\ncomments:\t{len(issue["comments"])}\nnumber:\t{number}\n--\n{issue["body"]}')
+    elif cmd == "issue close":
+        issue["state"] = "CLOSED"
+        save(state)
+    elif cmd == "issue comment":
+        issue["comments"].append({"author": {"login": "example"}, "body": body() or ""})
+        save(state)
+        print(f'{issue["url"]}#issuecomment-{len(issue["comments"])}')
+    else:
+        fail("gh (simulated): unsupported command in rehearsal: " + " ".join(args))
 elif cmd in ("pr comment", "pr ready"):
     print("ok")
 elif cmd == "pr merge":

@@ -41,7 +41,16 @@ if [ "$#" -gt 0 ]; then
 fi
 branch=${args[0]}
 top=$(git rev-parse --show-toplevel) || stop 'not in a Git checkout'
-[ "$(git symbolic-ref -q --short HEAD)" = "$branch" ] || stop "the checked-out branch is not $branch"
+# The project's own check before a push, its ignored tools and Gitleaks' settings are those of the files here, so they must be
+# this branch's. A copy made for the push would lack what Git ignores.
+checked_out() { [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$branch" ]; }
+if ! checked_out; then
+  [ "$mode$first" = push ] && git rev-parse -q --verify "refs/heads/$branch" > /dev/null || stop "the checked-out branch is not $branch"
+  at=$(git worktree list --porcelain | awk -v ref="branch refs/heads/$branch" '/^worktree / { at = substr($0, 10) } $0 == ref { print at }')
+  [ -z "$at" ] || [ ! -d "$at" ] || stop "$branch is checked out in $at. Nothing was pushed: push it from there"
+  at=$(printf '%q' "$top-${branch//\//-}")
+  stop "the checked-out branch is not $branch. Nothing was pushed: push from a checkout of it. If work here is not finished, use a second folder: git worktree add $at $branch, set it up as the project asks (its hooks and tools), push from there, then git worktree remove $at"
+fi
 merging=''
 if git rev-parse -q --verify MERGE_HEAD > /dev/null; then merging=1; fi
 [[ $mode != commit* ]] || [ "${#files[@]}" -gt 0 ] || [ -n "$merging" ] || stop 'name the files to commit after --'
@@ -59,7 +68,9 @@ scan() {
     log=$(mktemp) || stop 'cannot create a temporary file'
     found=$(cd "$top" && gitleaks git "$what" --redact --no-banner --no-color --exit-code 3 --report-path - \
       --report-format template --report-template <(printf '%s' "$template") 2> "$log" < /dev/null) || rc=$?
-    rest=$(sed $'s/\033\\[[0-9;]*m//g' "$log" | grep -m 1 -E ' (ERR|FTL) |panic|unknown') || rest="exit code $rc"
+    # The error itself, wherever it stands, before any other remark.
+    rest=$(LC_ALL=C sed $'s/\033\\[[0-9;]*m//g' "$log" | LC_ALL=C awk '!bad && / (ERR|FTL) / { bad = $0 } !odd && /panic|unknown/ { odd = $0 } END { print bad ? bad : odd }')
+    rest=${rest:-exit code $rc}
     rm -f "$log"
     if [ "$rc" = 3 ]; then
       while IFS=$'\t' read -r file rest; do
@@ -68,7 +79,7 @@ scan() {
         kept="$kept  $file, $rest"$'\n'
       done <<< "$found"
       [ -z "$kept" ] || stop "Gitleaks found possible secrets, so nothing was $doing. Ask the user about each one:"$'\n'"${kept%$'\n'}"
-    elif [ "$rc" != 0 ] || [[ $rest = *' ERR '* ]]; then
+    elif [ "$rc" != 0 ] || [[ $rest = *' ERR '* || $rest = *' FTL '* ]]; then
       not_scanned "Gitleaks could not run (${rest})"
     fi
   fi
@@ -186,7 +197,10 @@ push() {
     scan "$1"   # all of it: what is known of origin may be from another repository
   else scan "$1" --not --remotes=origin; fi
   need_scan
+  # All again, now that the scan is over: another session may have been at work. (The Agent Vault goes to the address itself.)
+  [ -n "$to_vault" ] || [ "$(git remote get-url --push --all origin)" = "$url" ] || stop "origin does not push to $url any more (another session?). Nothing was pushed"
   [ "$(git rev-parse -q --verify "refs/heads/$branch")" = "$1" ] || stop "$1 is not at the tip of $branch (another session?). Nothing was pushed"
+  checked_out || stop "$branch is not checked out any more (another session?). Nothing was pushed"
   if [ -n "$to_vault" ]; then
     vault_private
     # To the address that was just checked, even if origin has been changed since.
@@ -236,5 +250,6 @@ case $mode in
     git merge-base --is-ancestor "$tip" "${args[1]}" 2> /dev/null || stop 'the remote has commits that are not here: fetch and merge them first'
     scan "$tip..${args[1]}"
     need_scan
+    [ "$(git remote get-url --push --all origin)" = "$url" ] || stop "origin does not push to $url any more (another session?)"
     printf '%s %s..%s. No write or authorisation.\n' "$result" "$tip" "${args[1]}" ;;
 esac

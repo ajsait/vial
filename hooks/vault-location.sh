@@ -6,4 +6,4 @@ vault=${VIAL_AGENT_VAULT:-}
 vial_config="${XDG_CONFIG_HOME:-$HOME/.config}/vial/agent-vault"
 if [ -z "$vault" ] && [ -f "$vial_config" ]; then vault=$(sed -n '1p' "$vial_config"); fi
 if [ -z "$vault" ] && [ -d "$HOME/Documents/AgentVault" ]; then vault="$HOME/Documents/AgentVault"; fi
-if [ -n "$vault" ] && [ -d "$vault" ]; then vault=$(cd "$vault" && pwd -P); fi
+if [ -n "$vault" ] && real=$(cd "$vault" 2>/dev/null && pwd -P); then vault=$real; fi
