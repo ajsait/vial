@@ -27,6 +27,7 @@ die() { printf 'error: %s\n' "$1" >&2; exit "${2:-1}"; }
 usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 
 here=$(cd "$(dirname "$0")" && pwd -P)
+run_here=$(printf '%q' "$here")   # for the commands it prints
 vial_home=$(cd "$here/../../.." && pwd -P)   # skills/vial-setup/scripts -> the package root
 template="$vial_home/skills/vial-onboard/templates/vault-CONTEXT.md"
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/vial"
@@ -35,7 +36,8 @@ backups="$config_dir/backups"
 codex_dir="${CODEX_HOME:-$HOME/.codex}"
 codex_md="$codex_dir/AGENTS.md"
 toml="$codex_dir/config.toml"
-claude_settings="$HOME/.claude/settings.json"
+claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+claude_settings="$claude_dir/settings.json"
 begin='<!-- vial:begin (managed by the vial-setup skill; its remove step takes this out) -->'
 end='<!-- vial:end -->'
 
@@ -154,7 +156,7 @@ plugin_claude() { claude plugin list 2>/dev/null | grep -q -E '(^|[[:space:]])vi
 package_pi() { pi list 2>/dev/null | grep -q -i -E '(^|[/:[:space:]])vial([@[:space:]]|$)'; }
 overlaps() {
   local d n
-  for d in "$HOME/.agents/skills" "$HOME/.claude/skills" "$codex_dir/skills" "$HOME/.pi/agent/skills"; do
+  for d in "$HOME/.agents/skills" "$claude_dir/skills" "$codex_dir/skills" "$HOME/.pi/agent/skills"; do
     [ -d "$d" ] || continue
     for n in "$d"/*; do
       [ -e "$n" ] || continue
@@ -215,7 +217,7 @@ current=${VIAL_AGENT_VAULT:-${recorded:-$HOME/Documents/AgentVault}}
 vault=${vault:-${old_vault:-$HOME/Documents/AgentVault}}
 case $vault in "~") vault=$HOME ;; "~/"*) vault="$HOME/${vault#\~/}" ;; esac
 case $vault in /*) ;; *) vault="$PWD/$vault" ;; esac
-if [ -d "$(dirname "$vault")" ]; then vault="$(cd "$(dirname "$vault")" && pwd)/$(basename "$vault")"; vault="/${vault#/}"; fi
+if parent=$(cd "$(dirname "$vault")" 2>/dev/null && pwd); then vault="$parent/$(basename "$vault")"; vault="/${vault#/}"; fi   # else (not there, or not to be entered) as it is
 while [ "${vault%/}" != "$vault" ] && [ "$vault" != / ]; do vault=${vault%/}; done
 # shellcheck disable=SC1003  # '\' is a quoted backslash
 if [ "$vault_given" = yes ]; then case $vault in *'"'*|*'\'*|*'$'*|*'`'*|*'*'*|*'?'*|*'['*|*'#'*|*$'\n'*|*$'\t'*) die "the Agent Vault path must not contain quotes, backslashes, \$, backticks, *, ?, [, #, tabs or newlines (it goes into commands, JSON, TOML and permission patterns)" ;; esac; fi
@@ -233,7 +235,7 @@ if [ -z "$autopush" ] && [ "$moved" = yes ]; then autopush=$(pref_value autopush
 autopush=${autopush:-no}
 if [ -z "$git_on" ]; then
   if [ -e "$vault/.git" ]; then git_on=yes
-  elif [ "$moved" = yes ]; then if [ -e "$old_vault/.git" ]; then git_on=yes; else git_on=no; fi
+  elif [ "$moved" = yes ] && [ -d "$old_vault" ]; then if [ -e "$old_vault/.git" ]; then git_on=yes; else git_on=no; fi
   elif is_vault "$vault"; then git_on=no
   else git_on=yes; fi
 fi
@@ -254,15 +256,20 @@ if [ "$mode" = status ]; then
   if [ -n "${VIAL_AGENT_VAULT:-}" ]; then say "info     Agent Vault from VIAL_AGENT_VAULT (testing): $v"
   elif [ -n "$recorded" ]; then say "ok       Agent Vault location recorded: $recorded ($config)"
   else say "missing  Agent Vault location not recorded ($config); default ~/Documents/AgentVault"; fi
-  if is_vault "$v"; then say "ok       Agent Vault exists: $v"; else say "missing  Agent Vault: $v (run setup)"; fi
-  case $(uname -s) in Darwin) say "info     platform: macOS (tested)" ;; *) say "info     platform: $(uname -s) (not tested; Vial is tested on macOS)" ;; esac
-  if ! command -v git >/dev/null 2>&1; then say "warning  Git is not installed (needed for a Git Agent Vault and for delivery)"; say "warning  Agent Vault backup: cannot tell without Git"
+  gone=no
+  if is_vault "$v"; then say "ok       Agent Vault exists: $v"
+  elif [ -n "${VIAL_AGENT_VAULT:-}$recorded" ] && [ ! -d "$v" ]; then gone=yes; say "missing  Agent Vault: $v is recorded, but not there (moved or renamed, or a drive that is not connected?): ask the user before running setup, which would start an empty one"
+  else say "missing  Agent Vault: $v (run setup)"; fi
+  case $(uname -s) in Darwin) say "info     platform: macOS (tested)" ;; Linux) say "info     platform: Linux (tested on Ubuntu 24.04, arm64; details in docs/support-matrix.md)" ;; *) say "info     platform: $(uname -s) (not tested; Vial is tested on macOS and Ubuntu 24.04)" ;; esac
+  if [ "$gone" = yes ]; then say "info     Agent Vault's Git, backup and preferences: cannot tell while it is not there"
+  elif ! command -v git >/dev/null 2>&1; then say "warning  Git is not installed (needed for a Git Agent Vault and for delivery)"; say "warning  Agent Vault backup: cannot tell without Git"
   elif [ -e "$v/.git" ] && ! has_commit "$v"; then say "missing  Agent Vault's first commit (run setup)"; say "info     Agent Vault backup: none, the notes are only on this computer"
   elif [ -e "$v/.git" ]; then say "ok       Agent Vault is a Git repository"; backup_line "$v"
   else say "info     Agent Vault is not a Git repository"; say "info     Agent Vault backup: none, the notes are only on this computer (a backup needs Git)"; fi
   vp="$v/user/preferences.md"; keep_old_yes "$vp"
   for k in autocommit autopush; do
-    if [ "$(line_count "$(pref_line $k yes)" "$vp")" -gt 1 ] || [ "$(line_count "$(pref_line $k no)" "$vp")" -gt 1 ]; then say "warning  $k: the same line more than once; run setup to keep one"
+    if [ "$gone" = yes ]; then :
+    elif [ "$(line_count "$(pref_line $k yes)" "$vp")" -gt 1 ] || [ "$(line_count "$(pref_line $k no)" "$vp")" -gt 1 ]; then say "warning  $k: the same line more than once; run setup to keep one"
     elif has_line "$(pref_line $k yes)" "$vp" && has_line "$(pref_line $k no)" "$vp"; then say "warning  $k: both a yes and a no line; the cautious one (no) applies; run setup to keep one"
     else case $(pref_value $k "$vp") in yes) say "info     $k: yes" ;; no) say "info     $k: no" ;; *) say "missing  $k preference line (run setup)" ;; esac; fi
   done
@@ -283,19 +290,21 @@ if [ "$mode" = status ]; then
     elif ! markers_ok; then say "warning  Codex: damaged Vial markers (vial:begin/vial:end) in $codex_md: fix them by hand"; else say "warning  Codex: Vial's block in $codex_md is not exactly setup's (run setup to see the edit)"; fi
     if [ -e "$codex_dir/AGENTS.override.md" ]; then say "warning  Codex: $codex_dir/AGENTS.override.md exists; Codex reads it instead of AGENTS.md"; fi
     case $(settings_valid "$toml" toml) in invalid) say "warning  Codex: $toml is not valid TOML" ;; ok) say "ok       Codex: $toml is valid TOML" ;; 'not run') say "not run  Codex: TOML check of $toml (needs Python 3.11 or later)" ;; esac
-    if codex_writable "$v"; then say "ok       Codex: Agent Vault writable"; else say "missing  Codex: \"$v\" in writable_roots under [sandbox_workspace_write] in $toml (run setup)"; fi
+    if [ "$gone" = yes ]; then :
+    elif codex_writable "$v"; then say "ok       Codex: Agent Vault writable"; else say "missing  Codex: \"$v\" in writable_roots under [sandbox_workspace_write] in $toml (run setup)"; fi
     if command -v codex >/dev/null 2>&1; then if plugin_codex; then say "ok       Codex: Vial plugin installed"; else say "missing  Codex: Vial plugin not installed (or its plugin list could not be read)"; fi
     else say "missing  Codex: set up, but codex is not installed"; fi
   elif command -v codex >/dev/null 2>&1; then say "info     Codex: installed, Vial not set up for it"; fi
   if claude_set_up "$v"; then
     case $(settings_valid "$claude_settings" json) in invalid) say "warning  Claude Code: $claude_settings is not valid JSON" ;; ok) say "ok       Claude Code: $claude_settings is valid JSON" ;; 'not run') say "not run  Claude Code: JSON check of $claude_settings (needs python3)" ;; esac
     if claude_refused "$v"; then say "warning  Claude Code: \"Edit(/$v/**)\" is also under deny or ask in $claude_settings, which wins over allow: ask the user whether to remove it there"
+    elif [ "$gone" = yes ]; then :
     elif claude_permits "$v"; then
       if claude_listed allow "Edit(/$v/**)"; then say "ok       Claude Code: may edit the Agent Vault"; else say "not run  Claude Code: both permission entries are in $claude_settings, but not checked where (needs python3 and valid JSON)"; fi
     else say "missing  Claude Code: one of the two permission entries for the Agent Vault (run setup)"; fi
     if command -v claude >/dev/null 2>&1; then if plugin_claude; then say "ok       Claude Code: Vial plugin installed"; else say "missing  Claude Code: Vial plugin not installed (or its plugin list could not be read)"; fi
     else say "missing  Claude Code: set up, but claude is not installed"; fi
-  elif claude_dir_entry "$v"; then say "info     Claude Code: the Agent Vault is in additionalDirectories but its Edit rule is missing (if Vial should be set up for Claude Code, run setup)"
+  elif [ "$gone" = no ] && claude_dir_entry "$v"; then say "info     Claude Code: the Agent Vault is in additionalDirectories but its Edit rule is missing (if Vial should be set up for Claude Code, run setup)"
   elif command -v claude >/dev/null 2>&1; then say "info     Claude Code: installed, Vial not set up for it"; fi
   if command -v pi >/dev/null 2>&1; then if package_pi; then say "ok       Pi: Vial package installed"; else say "info     Pi: Vial package not installed"; fi; fi
   if command -v gitleaks >/dev/null 2>&1; then say "ok       Gitleaks: scans changes for secrets before they are committed or pushed"
@@ -355,7 +364,7 @@ step_claude_out() {
   if claude_dir_entry "$1"; then copy_first "$claude_settings"; ask "did they add \"$1\" to \"additionalDirectories\" in $claude_settings for Vial ($2)? Only if yes: remove that one entry, keeping everything else."; fi
   if claude_edit_entry "$1"; then copy_first "$claude_settings"; ask "did they add \"Edit(/$1/**)\" to \"allow\" in $claude_settings for Vial ($2)? Only if yes: remove that one entry, keeping everything else."; fi
 }
-check_files() { aux "Check each settings file you edited is still valid, without printing it (JSON: python3 -I -c \"import json,sys; json.load(open(sys.argv[1]))\" <file>; TOML, Python 3.11 or later: python3 -I -c \"import tomllib,sys; tomllib.load(open(sys.argv[1],'rb'))\" <file>), or tell the user the check was not run. Then run: bash $here/setup.sh status"; }
+check_files() { aux "Check each settings file you edited is still valid, without printing it (JSON: python3 -I -c \"import json,sys; json.load(open(sys.argv[1]))\" <file>; TOML, Python 3.11 or later: python3 -I -c \"import tomllib,sys; tomllib.load(open(sys.argv[1],'rb'))\" <file>), or tell the user the check was not run. Then run: bash $run_here/setup.sh status"; }
 
 if [ "$remove" = yes ]; then
   if [ "$rm_codex$rm_claude" = nono ]; then rm_codex=yes rm_claude=yes all=yes; else all=no; fi
@@ -394,14 +403,16 @@ else
 
   if [ -n "$push_note" ]; then note "$push_note"; fi
   if cloud_synced "$vault"; then note "$vault is in a folder synced by iCloud or another cloud service: Git repositories there can be damaged by sync; suggest a folder outside it"; fi
-  if [ "$git_given" = yes ] && [ "$git_on" = no ] && [ -e "$vault/.git" ]; then note "the Agent Vault stays a Git repository: setup never deletes history (the user may delete its .git folder)"; fi
+  if [ "$git_given" = yes ] && [ "$git_on" = no ] && [ -e "$vault/.git" ]; then note "the Agent Vault stays a Git repository: setup never deletes history"; fi
   if [ -e "$codex_dir/AGENTS.override.md" ] && [ "$do_codex" = yes ]; then note "$codex_dir/AGENTS.override.md exists: Codex reads it instead of AGENTS.md, so the block has no effect until it is removed or the block is added there too"; fi
   if [ -d "$vault" ] && ! is_vault "$vault" && other_content "$vault"; then note "$vault is not empty and is not an Agent Vault yet: agents will read and write notes there (never choose a Personal Vault or other private notes)"; fi
 
   # the Agent Vault. A move to a folder without the notes: moving them first changes the steps, so the plan stops there.
-  if [ "$moved" = yes ] && ! is_vault "$vault"; then
+  if [ -n "$old_vault" ] && [ ! -d "$old_vault" ] && ! is_vault "$vault"; then
+    emit "Ask the user first: the recorded Agent Vault, $old_vault, is not there. Was it moved or renamed, or is it on a drive that is not connected? The steps below start a new, empty one in $vault: go on only if the user wants that, else stop here: none of them is for the old one. If the notes are in another folder now, plan again with --vault <that folder>. If they are lost but had a backup, get that back first."
+  elif [ "$moved" = yes ] && ! is_vault "$vault"; then
     note "the notes stay in the previous Agent Vault, $old_vault, unless the user moves them"
-    again="bash $here/setup.sh plan --vault \"$vault\" --previous \"$old_vault\" --codex $do_codex --claude $do_claude"
+    again="bash $run_here/setup.sh plan --vault \"$vault\" --previous \"$old_vault\" --codex $do_codex --claude $do_claude"
     if [ "$git_given" = yes ]; then again="$again --git $git_on"; fi
     if [ "$ac_given" = yes ]; then again="$again --autocommit $autocommit"; fi
     if [ "$ap_given" = yes ]; then again="$again --autopush $(if [ -n "$push_note" ]; then echo yes; else echo "$autopush"; fi)"; fi
@@ -494,9 +505,9 @@ END TEXT
   if [ "$backup" != no ]; then
     if [ "$autocommit" = no ]; then note "with automatic commits off, the backup holds what is committed today; later notes reach it only when the user commits and pushes them"; fi
     if [ -n "$(ls -A "$vault" 2>/dev/null)" ]; then emit "Ask the user whether everything in the Agent Vault that is not committed yet (show them: git -C \"$vault\" status --short --untracked-files=all) may be committed, so that the backup holds it. If yes: ($own_git && cd \"$vault\" && $one_version && git add -A && { git diff --cached --quiet || $(vault_commit 'Agent Vault: notes so far' .) || { git reset -q; false; }; })   (if it names possible secrets, nothing was committed: settle each one with the user, then run it again). If no: tell them that those files are not in the backup."; fi
-    emit "Back up the Agent Vault to the private GitHub repository $backup, created if it does not exist. Unless gh uses ssh, this also sets in the Agent Vault's own Git settings that gh answers for GitHub's password. Run this on its own, and check that it prints backup ok; if it does not, tell the user what it says and do not finish it by hand: bash $here/backup.sh $backup"
+    emit "Back up the Agent Vault to the private GitHub repository $backup, created if it does not exist. Unless gh uses ssh, this also sets in the Agent Vault's own Git settings that gh answers for GitHub's password. Run this on its own, and check that it prints backup ok; if it does not, tell the user what it says and do not finish it by hand: bash $run_here/backup.sh $backup"
   fi
-  if [ "$n" -gt 0 ]; then case $out in *"$toml"*|*"$claude_settings"*) check_files ;; *) aux "Run: bash $here/setup.sh status" ;; esac; fi
+  if [ "$n" -gt 0 ]; then case $out in *"$toml"*|*"$claude_settings"*) check_files ;; *) aux "Run: bash $run_here/setup.sh status" ;; esac; fi
 fi
 
 if [ -n "$refusals" ]; then say "Refused; there are no steps to follow until these are resolved:"; printf '%s' "$refusals"; exit 2; fi

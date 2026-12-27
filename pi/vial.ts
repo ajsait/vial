@@ -72,15 +72,16 @@ function skillsMatch(skills: any[], home: string): boolean {
   });
 }
 
-function agentVault(): string | undefined {
+function agentVault(): string {
   // Same order as hooks/vault-location.sh.
   let vault = process.env.VIAL_AGENT_VAULT;
   const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "vial", "agent-vault");
-  if (!vault && existsSync(config)) vault = readFileSync(config, "utf8").split("\n")[0].trim();
+  if (!vault && existsSync(config)) vault = readFileSync(config, "utf8").split("\n")[0];   // as it is, like the hook
   const fallback = join(homedir(), "Documents", "AgentVault");
-  if (!vault && existsSync(fallback)) vault = fallback;
+  if (!vault && existsSync(fallback) && statSync(fallback).isDirectory()) vault = fallback;
   if (vault && existsSync(vault) && statSync(vault).isDirectory()) return realpathSync(vault);
-  return undefined;
+  if (vault) return `missing: ${vault} is recorded, but that folder is not there (moved or renamed, or a drive that is not connected?). Tell the user; set up a new one only if they ask for that`;
+  return "not set up (the user can run the vial-setup skill)";
 }
 
 export default function (pi: any) {
@@ -114,7 +115,7 @@ export default function (pi: any) {
         (globalThis as any)[Symbol.for("vial.home")] = current.home;   // for command-check.ts
         const context =
           `Vial home: ${current.home}\n` +
-          `Agent Vault: ${vault ?? "not set up (the user can run the vial-setup skill)"}\n\n` +
+          `Agent Vault: ${vault}\n\n` +
           (state.reread ? "Vial was updated while Pi was open. These are its current rules. A Vial skill or script path from earlier in this conversation may be the old version: read the skill again before you follow it.\n\n" : "") +
           current.entry;
         return { systemPrompt: `${event.systemPrompt}\n\n${context}` };

@@ -110,6 +110,7 @@ if [ "$action" = offboard ]; then
 fi
 
 common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "error: not a Git checkout: $dir" >&2; exit 3; }
+case $common in /*) ;; *) echo "error: Vial needs Git 2.31 or later, and this is $(git --version)" >&2; exit 1 ;; esac
 common=$(cd "$common" && pwd -P)
 
 found=$(bash "$here/../../vial-task/scripts/locate.sh" "$vault" "$dir" 2>&1); rc=$?

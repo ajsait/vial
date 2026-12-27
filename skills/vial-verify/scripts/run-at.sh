@@ -35,18 +35,20 @@ list_files() {
     printf '%s\n' "$f"
   done
 }
-git -C "$top" ls-files -co --exclude-standard >/dev/null || { echo "error: cannot list files" >&2; exit 70; }
-files=$(list_files)
+files=$(set -o pipefail; list_files) || { echo "error: cannot list files" >&2; exit 70; }
 case $files in *'!UNSUPPORTED'*) exit 70 ;; esac
+# By folder: Git lists the files of a folder with its subfolders' files in between. No name has a tab (list_files).
+files=$(set -o pipefail; LC_ALL=C awk '{ d = $0; if (!sub(/\/[^\/]*$/, "", d)) d = ""; print d "\t" $0 }' <<< "$files" | LC_ALL=C sort | cut -f 2-) || { echo "error: cannot list files" >&2; exit 70; }
 fperr=$(mktemp "${TMPDIR:-/tmp}/vial-run-at-fp.XXXXXX") || exit 70
 fingerprint() {
   git -C "$top" status --porcelain=v1 --untracked-files=all || echo status > "$fperr"
   git -C "$top" stash list || echo stash > "$fperr"
-  printf '%s\n' "$files" | while IFS= read -r f; do
-    [ -n "$f" ] && [ -f "$top/$f" ] || continue
-    sum=$(cksum < "$top/$f") || { echo "$f" > "$fperr"; continue; }
-    printf '%s %s\n' "$sum" "$f"
-  done
+  # What is staged: a file can have a third version there, which neither its status nor the file on disk shows.
+  { git -C "$top" ls-files --stage || echo 'what is staged' > "$fperr"; } | cksum
+  # One cksum for many files: a program started for each file takes seconds in a large project.
+  { while IFS= read -r f; do
+    if [ -n "$f" ] && [ -f "$top/$f" ]; then printf '%s\0' "$top/$f"; fi
+  done <<< "$files" || echo 'the list of files' > "$fperr"; } | xargs -0 cksum || echo 'a file could not be read' > "$fperr"
 }
 before=$(fingerprint)
 [ ! -s "$fperr" ] || { echo "error: cannot fingerprint the working tree ($(cat "$fperr"))" >&2; rm -f "$fperr"; exit 70; }
@@ -96,17 +98,36 @@ links_escaping() {
     case $dir/ in "$tmp_real"/*) ;; *) echo "$l" ;; esac
   done
 }
-# copy_listed <folder/ or "">: copies the listed files below it into the copy; prints what could not be copied.
+# copy_listed <folder/ or "">: copies the listed files below it into the copy; prints what could not be copied. One mkdir
+# for all folders and one cp for the files of each: programs started for every file take seconds in a large project.
 copy_listed() {
-  printf '%s\n' "$files" | while IFS= read -r f; do
+  local f folder='' last='' take=() folders=() batch=()
+  while IFS= read -r f; do
     case $f in "$1"*) ;; *) continue ;; esac
     if [ -z "$f" ] || { [ ! -e "$top/$f" ] && [ ! -L "$top/$f" ]; }; then continue; fi
+    if [ "$f" = "$last" ]; then continue; fi   # Git lists a file in conflict once for each side
+    last=$f
     # Submodules and nested repositories are not part of this repository's files.
     if [ -d "$top/$f" ] && [ ! -L "$top/$f" ]; then continue; fi
     # Symbolic links are copied only when they stay inside the repository.
     if [ -L "$top/$f" ] && escapes "$f" "$(readlink "$top/$f")"; then echo "$f (link points outside the repository)"; continue; fi
-    { mkdir -p "$(dirname "$tmp/$f")" && cp -P -p "$top/$f" "$tmp/$f"; } || echo "$f"
+    case $f in */*) dir=/${f%/*} ;; *) dir='' ;; esac
+    if [ "$dir" != "$folder" ]; then folder=$dir; folders+=("$tmp$dir"); fi
+    take+=("$f")
+  done <<< "$files" || { echo 'the list of files'; return 0; }
+  [ "${#take[@]}" -gt 0 ] || return 0
+  if [ "${#folders[@]}" -gt 0 ]; then printf '%s\0' "${folders[@]}" | xargs -0 mkdir -p || { echo 'its folders (the message is above)'; return 0; }; fi
+  folder=''
+  for f in "${take[@]}"; do
+    case $f in */*) dir=/${f%/*} ;; *) dir='' ;; esac
+    if [ "$dir" != "$folder" ] || [ "${#batch[@]}" -ge 500 ]; then copy_batch; folder=$dir; fi
+    batch+=("$top/$f")
   done
+  copy_batch
+}
+copy_batch() { # copies copy_listed's batch into its folder, and empties it
+  [ "${#batch[@]}" -eq 0 ] || cp -P -p "${batch[@]}" "$tmp$folder/" || echo "files in ${folder:-the top folder} (the message is above)"
+  batch=()
 }
 listed_below() { printf '%s\n' "$files" | while IFS= read -r f; do case $f in "$1"*) echo y; break ;; esac; done | grep -q y; }
 if [ "$base" = "--worktree" ]; then
@@ -139,8 +160,7 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
         sub=$(cd "$src" && pwd -P); path=${sub#"$top"}; path=${path#/} sub=$path/
         [ -n "$path" ] || { echo "error: --with takes a path below the root; use --worktree for the whole working tree" >&2; exit 64; }
       fi
-      rm -rf "${tmp:?}/$path"
-      mkdir -p "$(dirname "$tmp/$path")"
+      rm -rf "${tmp:?}/$path" && mkdir -p "$(dirname "$tmp/$path")" || { echo "error: could not replace $2 in the copy" >&2; exit 70; }
       # A folder comes as Git lists it, without ignored files; an ignored folder named itself comes whole.
       if [ -n "$sub" ] && { listed_below "$sub" || ! git -C "$top" check-ignore -q "$path"; }; then
         failed=$(copy_listed "$sub")

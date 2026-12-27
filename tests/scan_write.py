@@ -76,7 +76,7 @@ class Repo:
 
 
 def run(t: Section) -> None:
-    parts = [writes, vault, replace, tag]
+    parts = [writes, elsewhere, vault, replace, tag]
     if shutil.which('gitleaks'):
         parts += [findings, unscanned]
     else:
@@ -306,6 +306,59 @@ def teammate(f):
     f.git('-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'theirs', cwd=other)
     f.git('push', '-q', 'origin', 'task', cwd=other)
     return f.tip()
+
+
+def elsewhere(t: Section) -> None:
+    """Only the branch that is checked out is pushed: the project's own checks look at the files there."""
+    f = Repo(t, 'elsewhere')
+    f.by_hand('a.txt', 'one\n')
+    done, no_scan = f.head(), {'PATH': t.path('elsewhere-bin') + os.pathsep + os.environ['PATH']}
+    stub(t.path('elsewhere-bin') + '/gitleaks', 'exit 0\n')
+    f.git('checkout', '-qb', 'next', 'main'), f.by_hand('c.txt', 'three\n')
+    Path(f.path, 'note.txt').write_text('unfinished\n'), f.add('d.txt', 'staged\n')
+    push = lambda *options, branch='task', sha=done, **kw: f.run('push', *options, branch, sha, f.remote, 'main', env=no_scan, **kw)
+    state = f.git('status', '--porcelain'), f.head()
+    says = 'the checked-out branch is not '
+    f.refused('elsewhere: a branch that is not checked out is not pushed', push, says + 'task. Nothing was pushed')
+    f.refused('elsewhere: nor one that replaces commits', lambda: push('--replace', done), says + 'task. Nothing was pushed')
+    f.refused('elsewhere: a first push needs its branch checked out', lambda: push('--first', branch='main', sha=f.git('rev-parse', 'main')), says + 'main')
+    f.refused('elsewhere: so does a commit', lambda: f.run('commit', 'task', 'Update', '--', 'd.txt', env=no_scan), says + 'task')
+    f.refused('elsewhere: and a check before a direct push', lambda: f.run('check-range', 'main', f.git('rev-parse', 'main'), f.remote, env=no_scan), says + 'main')
+    r = push(branch='none')
+    t.expect(r.rc != 0 and says + 'none' in r.err and 'worktree' not in r.err, 'elsewhere: no folder is offered for a branch that does not exist', r.err)
+    # The way it offers works as written, and leaves the work here alone.
+    command = re.search(r'git worktree add .+? task(?=,)', push().err)
+    made = t.run(['bash', '-c', command.group(0) if command else 'exit 1'], cwd=f.path, env=ENV)
+    second = f.path + '-task'
+    f.refused('elsewhere: a branch checked out in another folder: that folder is named', push, f'task is checked out in {os.path.realpath(second)}. Nothing was pushed')
+    r = push(cwd=second) if made.rc == 0 else made
+    t.expect(r.rc == 0 and f.tip() == done and not f.tip('next') and (f.git('status', '--porcelain'), f.head()) == state,
+             'elsewhere: the command it gives makes a folder from which the push works', (command and command.group(0), r.out + r.err))
+    shutil.rmtree(second, ignore_errors=True)
+    f.refused('elsewhere: a folder that is gone is not named', push, says + 'task. Nothing was pushed')
+    # Another session switches the branch while the scan runs.
+    f = Repo(t, 'switched')
+    f.git('branch', 'next', 'main'), f.by_hand('a.txt', 'one\n')
+    stub(t.path('switching-bin') + '/gitleaks', f'git -C "{f.path}" checkout -q next\n')
+    r = f.run('push', 'task', f.head(), f.remote, 'main', path=[t.path('switching-bin')])
+    t.expect(r.rc != 0 and 'not checked out any more' in r.err and not f.tip(), 'write: a branch switched during the scan is not pushed', r.err)
+    f.git('tag', 'next'), f.add('mine.txt', 'mine\n')
+    r = f.run('commit', 'next', 'Update', '--', 'mine.txt', env=no_scan)
+    t.expect(r.rc == 0, 'write: a tag with the same name as the checked-out branch does not matter', r.err)
+    # Another session gives origin another address while the scan runs.
+    f = Repo(t, 'moved-address')
+    f.by_hand('a.txt', 'one\n')
+    other = f.path + '-other.git'
+    f.git('init', '-q', '--bare', other)
+    stub(t.path('moving-bin') + '/gitleaks', f'git -C "{f.path}" remote set-url --push origin "{other}"\n')
+    f.refused('write: an address changed during the scan gets nothing', lambda: f.run('push', 'task', f.head(), f.remote, 'main', path=[t.path('moving-bin')]), 'origin does not push to')
+    t.expect(f.git('ls-remote', other) == '', 'write: and neither does the new address')
+    # The scanner says that it failed, exits 0, and has another remark before that.
+    for level in ('ERR', 'FTL'):
+        f = Repo(t, f'late-{level}')
+        f.by_hand('a.txt', 'one\n')
+        stub(t.path('late-bin') + '/gitleaks', f'echo "WRN unknown key in panic.go" >&2; echo "1:00AM {level} cannot read the commits" >&2\n')
+        f.refused(f'required scan: {level} after another remark counts', lambda: f.run('push', '--require-scan', 'task', f.head(), f.remote, 'main', path=[t.path('late-bin')]), 'Nothing was pushed')
 
 
 def replace(t: Section) -> None:

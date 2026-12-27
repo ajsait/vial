@@ -11,7 +11,7 @@ set -euo pipefail
 unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_NAMESPACE
 created='' added=''
-stop() { printf 'Stopped, nothing was backed up: %s\n' "$1" >&2; [ -z "$created" ] || printf 'The new repository %s is there and empty: run this again when the reason is settled, or delete it on GitHub yourself.\n' "$name" >&2; exit 1; }
+stop() { printf 'Stopped, nothing was backed up: %s\n' "$1" >&2; [ -z "$created" ] || printf 'The new repository %s is there; no notes are in it. Look at it on GitHub, settle the reason, and run this again.\n' "$name" >&2; exit 1; }
 clean_up() { if [ -n "$added" ]; then git remote remove origin; fi; }
 trap clean_up EXIT
 
@@ -41,7 +41,7 @@ else
   rc=0; found=$(gitleaks git . --redact --no-banner --no-color --exit-code 3 --report-path - --report-format template \
     --report-template <(printf '%s' '{{range .}}  {{.File}}, line {{.StartLine}}, rule {{.RuleID}}, commit {{printf "%.7s" .Commit}}; its entry: {{.Fingerprint}}{{"\n"}}{{end}}') 2> "$log" < /dev/null) || rc=$?
   # It can say that it failed and still exit 0.
-  if [ "$rc" = 0 ] && sed $'s/\033\\[[0-9;]*m//g' "$log" | grep ' ERR ' > /dev/null; then rc='0, with an error'; fi
+  if [ "$rc" = 0 ] && LC_ALL=C sed $'s/\033\\[[0-9;]*m//g' "$log" | LC_ALL=C grep -E ' (ERR|FTL) ' > /dev/null; then rc='0, with an error'; fi
   rm -f "$log"
   case $rc in
     0) ;;

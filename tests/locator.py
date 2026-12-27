@@ -2,7 +2,7 @@
 import os
 import shutil
 
-from .harness import Section, has, write
+from .harness import Section, has, programs_started, stub, write
 
 
 def run(t: Section) -> None:
@@ -88,7 +88,83 @@ def run(t: Section) -> None:
     t.expect(rc == 3, "locator: not a checkout exits 3", f"rc={rc}", fail_name="locator: not a checkout")
     rc = t.bash(loc, t.path("missing"), repo_a).rc
     t.expect(rc == 1, "locator: missing vault exits 1", f"rc={rc}", fail_name="locator: missing vault")
+    odd_notes(t, loc, vault, repo_a)
     os.makedirs(f"{vault}/alpha-copy")
     shutil.copy(f"{vault}/alpha/CONTEXT.md", f"{vault}/alpha-copy/CONTEXT.md")
     rc = t.bash(loc, vault, repo_a).rc
     t.expect(rc == 4, "locator: ambiguous exits 4", f"rc={rc}", fail_name="locator: ambiguous")
+
+
+def odd_notes(t: Section, loc: str, vault: str, repo: str) -> None:
+    """All notes are read in one go: each keeps its own values, and more notes do not mean more programs."""
+    tasks, lessons, proposals = (f"{vault}/{d}" for d in ("alpha/tasks", "alpha/lessons", "proposals"))
+    write(f"{tasks}/a empty.md", "")
+    write(f"{tasks}/b=c.md", "---\nstatus:\nstatus: done\nbranch: x: y\nbranch: z\n---\n# First\n# Second\n")
+    write(f"{tasks}/d open block.md", "---\nstatus: done\n# In the block\n")
+    write(f"{tasks}/e body.md", "# No block\nstatus: done\n")
+    write(f"{tasks}/f windows.md", "---\nstatus: done \r\nbranch: q\n---\n# Hidden\n")
+    os.symlink(f"{tasks}/e body.md", f"{tasks}/g link.md")
+    write(f"{lessons}/a.md", "---\nstatus: active\napplies-when: a | \"b\" \\n $(id)\n---\n")
+    write(f"{lessons}/b.md", "---\nstatus: superseded\napplies-when: never\n---\n")
+    write(f"{lessons}/c.md", "---\napplies-when: c\nstatus: active\n---\n")
+    for name, text in {"open": "status: proposed\nupdated: 1", "part": "status: adopted in part; x\nupdated: 1", "old": "status: adopted",
+                       "closed": "status: adopted (PR 1)\nupdated: 1"}.items():
+        write(f"{proposals}/{name}.md", f"---\n{text}\n---\n")
+    write(f"{proposals}/none.md", "status: proposed\n")
+    out = t.bash(loc, vault, "--show", repo).out
+    rows = [line.split("tasks/", 1)[1] for line in out.splitlines() if line.startswith("open: ") and line.split("tasks/", 1)[1][1] in " ="]
+    t.expect(rows == ["a empty.md | status: unknown | branch:  | ", "b=c.md | status: unknown | branch: x: y | First",
+                      "d open block.md | status: unknown | branch:  | In the block", "e body.md | status: unknown | branch:  | No block"],
+             "locator: odd records keep their own status, branch and title", rows)
+    found = [line.rsplit("lessons/", 1)[1] for line in out.splitlines() if line.startswith("lesson: ")]
+    t.expect(found == ['a.md | a | "b" \\n $(id)', "c.md | c"], "locator: each lesson has its own trigger, as written", found)
+    t.expect(has(out, "^proposals: 3 open"), "locator: counts the open proposals", [line for line in out.splitlines() if line.startswith("proposals")])
+    # A note in an old encoding, or one that cannot be read, never stops the others.
+    with open(f"{lessons}/d.md", "wb") as f:
+        f.write(b"---\nstatus: active\napplies-when: caf\xe9 \xff\n---\n")
+    write(f"{lessons}/e.md", "---\nstatus: active\napplies-when: e\n---\n")
+    write(f"{lessons}/f.md", "---\nstatus: active\napplies-when: f\n---\n")
+    with open(f"{proposals}/latin.md", "wb") as f:
+        f.write(b"---\nstatus: adopted caf\xe9\nupdated: 1\n---\n")
+    os.chmod(f"{lessons}/e.md", 0)
+    r = t.run(["bash", "-c", '"$@" 2>&1 | LC_ALL=C tr -d "\\377\\351"', "-", "bash", loc, vault, "--show", repo], env={"LC_ALL": "en_US.UTF-8"})
+    os.chmod(f"{lessons}/e.md", 0o600)
+    found = [line.rsplit("lessons/", 1)[1] for line in r.out.splitlines() if line.startswith("lesson: ")]
+    t.expect([x[:4] for x in found if os.geteuid() or "e.md" not in x] == ["a.md", "c.md", "d.md", "f.md"] and "proposals: 3 open" in r.out and (not os.geteuid() or "cannot read: " + f"{lessons}/e.md" in r.out),
+             "locator: a note in another encoding or without read permission does not hide the others", r.out)
+    os.remove(f"{lessons}/d.md"), os.remove(f"{proposals}/latin.md")
+    write(f"{vault}/alpha/policy.md", "- Checks: ci\n")
+    os.chmod(f"{vault}/alpha/policy.md", 0)
+    r = t.bash(loc, vault, "--show", repo)
+    os.remove(f"{vault}/alpha/policy.md")
+    t.expect(not os.geteuid() or r.rc == 1 and "could not be read" in r.err, "locator: a policy that cannot be read is no success", r.err)
+    os.chmod(f"{vault}/alpha/CONTEXT.md", 0)
+    r = t.bash(loc, vault, repo, merge=True)
+    os.chmod(f"{vault}/alpha/CONTEXT.md", 0o600)
+    t.expect(not os.geteuid() or r.rc == 1 and f"cannot read: {vault}/alpha/CONTEXT.md" in r.out and "not-onboarded" not in r.out,
+             "locator: a project note that cannot be read is named, and is not 'not onboarded'", r.out)
+    write(f"{vault}/other/CONTEXT.md", "---\nrepo: /elsewhere\n---\n")
+    os.chmod(f"{vault}/other/CONTEXT.md", 0)
+    r = t.bash(loc, vault, repo)
+    shutil.rmtree(f"{vault}/other")
+    t.expect(r.rc == 0, "locator: another project's note that cannot be read does not hide this one", r.err)
+    # Git before 2.31 prints an option of rev-parse that it does not know, and goes on.
+    stub(t.path("old-git") + "/git", f"""for x; do shift; if [ "$x" = --path-format=absolute ]; then echo "$x"; else set -- "$@" "$x"; fi; done
+exec {shutil.which("git")} "$@"
+""")
+    before = sorted(os.listdir(vault))
+    for script, args in ((loc, (vault, "--show", repo)), (os.path.join(t.root, "skills/vial-onboard/scripts/onboard.sh"), (vault, "--id", "again", repo))):
+        r = t.bash(script, *args, path=[t.path("old-git")])
+        t.expect(r.rc == 1 and "needs Git 2.31 or later" in r.err and "not-onboarded" not in r.err and sorted(os.listdir(vault)) == before,
+                 f"{os.path.basename(script)}: an older Git is named, and nothing is registered", r.err)
+    few = programs_started(t, loc, vault, "--show", repo, cwd=repo)
+    for i in range(60):
+        write(f"{tasks}/many-{i}.md", "---\nstatus: done\n---\n")
+        write(f"{lessons}/many-{i}.md", "---\nstatus: active\napplies-when: x\n---\n")
+        write(f"{proposals}/many-{i}.md", "---\nstatus: proposed\n---\n")
+    many = programs_started(t, loc, vault, "--show", repo, cwd=repo)
+    t.expect(0 < few == many, "locator: more notes do not start more programs", (few, many))
+    for i in range(1000):   # over two batches of 500, each lesson with a trigger of its own
+        write(f"{lessons}/n-{i:04}.md", f"---\nstatus: active\napplies-when: only {i}\n---\n")
+    rows = [line.rsplit("lessons/n-", 1)[1] for line in t.bash(loc, vault, repo).out.splitlines() if "lessons/n-" in line]
+    t.expect(rows == [f"{i:04}.md | only {i}" for i in range(1000)], "locator: more than one batch, and each note keeps its own values", rows[498:502])

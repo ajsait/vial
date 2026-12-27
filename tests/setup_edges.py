@@ -79,6 +79,71 @@ def dotfiles_and_xdg(t: Section, s: Setup) -> None:
              "vial-setup: the Codex block names the exact file the location goes in", p, fail_name="vial-setup: xdg")
 
 
+def recorded_but_gone(t: Section, s: Setup) -> None:
+    """The recorded folder was renamed, or its drive is not connected: a new, empty Agent Vault only after a question."""
+    home = t.path("su-gone")
+    s.agent_does(home, f"{home}/AV")
+    asks = "Ask the user first: the recorded Agent Vault"
+    before = s.st(home, "plan").out
+    os.rename(f"{home}/AV", f"{home}/Notes")
+    so, p, moved = s.st(home, "status").out, s.st(home, "plan").out, s.st(home, "plan", "--vault", f"{home}/Notes").out
+    t.expect(f"{home}/AV is recorded, but not there" in so and f"{home}/AV (run setup)" not in so, "vial-setup: status names a recorded Agent Vault that is not there", so)
+    t.expect("(run setup)" not in so and "only on this computer" not in so and "cannot tell while it is not there" in so,
+             "vial-setup: status claims nothing about the backup or preferences of an Agent Vault that is not there", so)
+    t.expect(has(p, "^1\\. " + asks) and asks not in before + moved, "vial-setup: the plan first asks where it went", p)
+    t.expect("Create the Agent Vault" not in moved and f"{home}/Notes as the only line of" in moved, "vial-setup: with its new folder the plan only records that", moved)
+    # Every other way to an empty one asks too, and nobody is told to move notes out of a folder that is not there.
+    config = f"{home}/.config/vial/agent-vault"
+    elsewhere = s.st(home, "plan", "--vault", f"{home}/Other").out
+    write(f"{home}/AV", "a file")
+    file_status, file_plan = s.st(home, "status").out, s.st(home, "plan", "--vault", f"{home}/Other").out
+    os.remove(f"{home}/AV")
+    t.expect("AV is recorded, but not there" in file_status and has(file_plan, "^1\\. " + asks), "vial-setup: a file in its place counts as not there", f"{file_status}\n----\n{file_plan}")
+    write(config, f"{home}/AV/\n")
+    slash = s.st(home, "plan").out
+    write(config, "~/AV\n")
+    tilde = s.st(home, "plan").out
+    t.expect(all(has(o, "^1\\. " + asks) and "whether to move the notes" not in o and "the notes stay in" not in o and "; git yes;" in o for o in (elsewhere, slash, tilde)),
+             "vial-setup: the plan asks as well with --vault, a trailing slash or ~", "\n----\n".join((elsewhere, slash, tilde)))
+
+
+def gone_with_permissions(t: Section, s: Setup) -> None:
+    """The agents' settings still name the Agent Vault that is not there: status neither calls it writable nor suggests setup."""
+    home = t.path("su-gone-perm")
+    s.agent_does(home, f"{home}/AV")
+    full = s.st(home, "status").out
+    os.rename(f"{home}/AV", f"{home}/Notes")
+    gone = s.st(home, "status").out
+    write(f"{home}/.claude/settings.json", '{"permissions": {"allow": ["Edit(/%s/AV/**)"]}}' % home)
+    write(f"{home}/.codex/config.toml", "")
+    part = s.st(home, "status").out
+    t.expect("Codex: Agent Vault writable" in full and "may edit the Agent Vault" in full, "vial-setup: with the Agent Vault there, status names both permissions", full)
+    t.expect(all("writable" not in o and "may edit" not in o and "(run setup)" not in o for o in (gone, part)),
+             "vial-setup: status says nothing about permissions for an Agent Vault that is not there", f"{gone}\n----\n{part}")
+
+
+def parent_not_enterable(t: Section, s: Setup) -> None:
+    """A folder that exists but cannot be entered: the plan keeps the recorded path, never one at the root of the disk."""
+    home = t.path("su-shut")
+    write(f"{home}/.config/vial/agent-vault", f"{home}/shut/AV\n")
+    os.makedirs(f"{home}/shut")
+    os.chmod(f"{home}/shut", 0)
+    try:
+        p = s.st(home, "plan").out
+    finally:
+        os.chmod(f"{home}/shut", 0o700)
+    t.expect(f"Agent Vault {home}/shut/AV;" in p and "Agent Vault /AV;" not in p, "vial-setup: a parent folder that cannot be entered does not change the path", p)
+
+
+def claude_config_dir(t: Section, s: Setup) -> None:
+    """Claude Code reads its settings from CLAUDE_CONFIG_DIR when that is set."""
+    home = t.path("su-ccd")
+    os.makedirs(home)
+    run = lambda *a: t.bash(s.script, *a, env=dict(s.env(home), CLAUDE_CONFIG_DIR=f"{home}/cc"), unset=("VIAL_AGENT_VAULT", "CODEX_HOME"), path=[s.bin], merge=True).out  # noqa: E731
+    p = run("plan", "--vault", f"{home}/AV", "--claude", "yes")
+    t.expect(f"In {home}/cc/settings.json" in p and f"{home}/.claude/settings.json" not in p, "vial-setup: Claude Code's own settings folder is used", p)
+
+
 def roots_reader(t: Section, s: Setup) -> None:
     s7 = t.path("su7")
     av = f"{s7}/AVx"
@@ -99,4 +164,4 @@ def roots_reader(t: Section, s: Setup) -> None:
 
 
 def run(t: Section) -> None:
-    t.parallel([lambda c, f=f: f(c, Setup(c)) for f in (edited_block, claude_entries_and_refusals, dotfiles_and_xdg, roots_reader)])
+    t.parallel([lambda c, f=f: f(c, Setup(c)) for f in (edited_block, claude_entries_and_refusals, dotfiles_and_xdg, recorded_but_gone, gone_with_permissions, parent_not_enterable, claude_config_dir, roots_reader)])

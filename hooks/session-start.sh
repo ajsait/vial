@@ -16,6 +16,7 @@ locate="$home/skills/vial-task/scripts/locate.sh"
 context() {   # $1: the locator's output, or empty; $2: what to do with it
   printf 'Vial home: %s\n' "$home"
   if [ -n "$vault" ] && [ -d "$vault" ]; then printf 'Agent Vault: %s\n' "$vault"
+  elif [ -n "$vault" ]; then printf 'Agent Vault: missing: %s is recorded, but that folder is not there (moved or renamed, or a drive that is not connected?). Tell the user; set up a new one only if they ask for that\n' "$vault"
   else printf 'Agent Vault: not set up (the user can run the vial-setup skill)\n'; fi
   printf '\n'
   cat "$home/core/ENTRY.md"
