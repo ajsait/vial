@@ -17,8 +17,8 @@ Install it in each agent you use, with that agent's own command:
 
 | Agent | Install |
 |---|---|
-| Claude Code | `claude plugin marketplace add ajsait/vial` then `claude plugin install vial@vial` |
-| Pi | `pi install git:github.com/ajsait/vial@v1.4.0` |
+| Claude Code | `claude plugin marketplace add itsavial/vial` then `claude plugin install vial@vial` |
+| Pi | `pi install git:github.com/itsavial/vial@v1.4.0` |
 
 Then, once per computer, run the setup skill in either of them: `/vial:vial-setup` in Claude Code, `/skill:vial-setup` in Pi. It sets up the Agent Vault and lets the agents edit it. It shows every change first.
 
@@ -38,7 +38,7 @@ Optional and recommended: [Gitleaks](https://github.com/gitleaks/gitleaks). If i
 
 ## Support
 
-Vial is maintained by one person, on a best-effort basis, with no warranty (see the licence). Supported: the latest release, on macOS and Ubuntu 24.04 (arm64), with Pi or Claude Code at or near the versions in the support matrix. Ask questions and report bugs in [GitHub issues](https://github.com/ajsait/vial/issues); include the agent and its version, what you asked and what the agent did. Report security problems privately, as [`SECURITY.md`](SECURITY.md) explains.
+Vial is maintained by one person, on a best-effort basis, with no warranty (see the licence). Supported: the latest release, on macOS and Ubuntu 24.04 (arm64), with Pi or Claude Code at or near the versions in the support matrix. Ask questions and report bugs in [GitHub issues](https://github.com/itsavial/vial/issues); include the agent and its version, what you asked and what the agent did. Report security problems privately, as [`SECURITY.md`](SECURITY.md) explains.
 
 ## Contributing
 

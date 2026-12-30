@@ -23,7 +23,7 @@ class Setup:
         stub(f"{self.bin}/codex", '[ "$*" = "plugin list --disable remote_plugin" ] || exit 1\n'
              'echo "vial@vial  installed, enabled  0.1.0"\n')
         stub(f"{self.bin}/claude", '[ "$1 $2" = "plugin list" ] && echo "  vial@vial"\nexit 0\n')
-        stub(f"{self.bin}/pi", '[ "$1" = list ] && echo "  git:github.com/ajsait/vial"\nexit 0\n')
+        stub(f"{self.bin}/pi", '[ "$1" = list ] && echo "  git:github.com/itsavial/vial"\nexit 0\n')
         stub(f"{self.bin}/gitleaks", "exit 0\n")
 
     def env(self, home: str, xdg: str = "") -> dict:

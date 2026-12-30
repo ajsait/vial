@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security problems privately, not in a public issue: use **Report a vulnerability** on the repository's [Security tab](https://github.com/ajsait/vial/security/advisories/new) (GitHub's private vulnerability reporting). Include what you did, what happened, the agent and its version, and the smallest example that shows it.
+Please report security problems privately, not in a public issue: use **Report a vulnerability** on the repository's [Security tab](https://github.com/itsavial/vial/security/advisories/new) (GitHub's private vulnerability reporting). Include what you did, what happened, the agent and its version, and the smallest example that shows it.
 
 In scope: anything in this repository that could harm a Vial user, for example:
 
