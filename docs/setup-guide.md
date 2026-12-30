@@ -2,7 +2,7 @@
 
 This guide takes you from nothing to a first task, and covers updates, rollback, per-project use and removal. Vial installs as each agent's own plugin or package (ADR-0007); a one-time setup skill does the rest and shows every change before making it.
 
-> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. From GitHub, right after 1.3.0 was published: a new install, the update from 1.2.0 and uninstalling, on Pi and Claude Code, on macOS. Not yet verified: rolling back to an earlier release from GitHub, a backup to GitHub over HTTPS (over SSH it was tried once by hand) and the iCloud check in section 11.
+> Tested on a separate test machine with local copies of the packages: installing, setup, moving the Agent Vault, removal, and upgrading, rolling back and uninstalling between tags on Pi and Claude Code. From GitHub, right after 1.4.0 was published: a new install, the update from 1.3.0 and uninstalling, on Pi and Claude Code, on macOS and Ubuntu 24.04. Not yet verified: rolling back to an earlier release from GitHub, a backup to GitHub over HTTPS (over SSH it was tried once by hand) and the iCloud check in section 11.
 
 ## 1. Before you start
 
@@ -19,21 +19,21 @@ If Gitleaks is installed, Vial scans once before each commit (the staged changes
 **Claude Code**
 
 ```sh
-claude plugin marketplace add ajsait/vial
+claude plugin marketplace add itsavial/vial
 claude plugin install vial@vial
 ```
 
 **Codex** (preview; support is planned for a later version)
 
 ```sh
-codex plugin marketplace add ajsait/vial --ref v1.4.0
+codex plugin marketplace add itsavial/vial --ref v1.4.0
 codex plugin add vial@vial
 ```
 
 **Pi**
 
 ```sh
-pi install git:github.com/ajsait/vial@v1.4.0
+pi install git:github.com/itsavial/vial@v1.4.0
 ```
 
 Installing in one agent does not affect the others; install in each one you use.
@@ -91,7 +91,7 @@ Claude Code reads `AGENTS.md` by itself since version 2.1.277, but only while th
 
 **Command checks.** On Pi and Claude Code, Vial stops one kind of shell command before it runs, because it can hide a problem: a test piped into a filter such as `tail` and then `&&` a push or merge, where a failed test would be pushed too. The agent sees why, and a safe form. After a command, the agent gets a note if a `git stash` entry the command made is still there. The checks read the command's text and the list of stash entries, not what the command printed, and send nothing. They recognise common ways of writing these commands, not all, and can be wrong; when they cannot read a command, it runs. To turn all of this off, put the word `off` in `~/.config/vial/command-checks` (`mkdir -p ~/.config/vial && echo off > ~/.config/vial/command-checks`); delete the file to turn it on again.
 
-**Claude Code permission prompts.** Vial's session hook normally shows the agent the project's state, so the first command needs no approval; when that is too long, the agent runs the lookup itself, which can ask. Other commands follow Claude Code's usual permission prompts. Its rules look at the command the agent types, and Vial commits, pushes and merges through scripts of its own. So a rule that allows `git push` does not stop the question for Vial's pushes, and a rule that denies `gh pr merge` may not stop Vial's merge script: to be sure, deny `merge-guard.sh` too, and `scan-write.sh` if you deny `git push`. Vial merges only when you ask it to.
+**Claude Code permission prompts.** Vial's session hook normally shows the agent the project's state without a prompt; when that is too long, the agent runs the lookup itself, which can ask. Other commands follow Claude Code's usual permission prompts. Its rules look at the command the agent types, and Vial commits, pushes and merges through scripts of its own. So a rule that allows `git push` does not stop the question for Vial's pushes, and a rule that denies `gh pr merge` may not stop Vial's merge script: to be sure, deny `merge-guard.sh` too, and `scan-write.sh` if you deny `git push`. Vial merges only when you ask it to.
 
 ## 5. Projects
 
@@ -127,7 +127,7 @@ Pi and Codex install a specific version (a tag such as `v1.4.0`), so updating is
 |---|---|---|
 | Claude Code | `claude plugin marketplace update vial` then `claude plugin update vial@vial` (third-party marketplaces do not update by themselves) | not yet verified: how Claude Code pins a marketplace to a tag is still to be checked. Until then there is no verified way back to an earlier release: reinstalling gives the latest release again. To stop using a bad release, uninstall it (section 9) |
 | Codex | `codex plugin marketplace remove vial`, then add it again with the new `--ref`, then `codex plugin add vial@vial` | the same, with the earlier `--ref` |
-| Pi | `pi remove git:github.com/ajsait/vial` then `pi install git:github.com/ajsait/vial@<new tag>` | the same, with the earlier tag |
+| Pi | `pi remove git:github.com/itsavial/vial` then `pi install git:github.com/itsavial/vial@<new tag>` | the same, with the earlier tag |
 
 Your Agent Vault and settings are untouched by updates. Codex's block in `AGENTS.md` does not depend on the version, so it needs no change. If you use `CLAUDE_CONFIG_DIR`, run the setup skill after an update from 1.3.0 or earlier and say that you want Claude Code set up: Vial now keeps its permission in that folder. An earlier version may have left one in `~/.claude/settings.json`; you can take it out there.
 
@@ -140,10 +140,10 @@ If Pi reports that Vial is unavailable or damaged, run `pi list` in the project.
 To have Vial on only in chosen projects, install it per project instead of for your user:
 
 - **Claude Code**: inside the project, `claude plugin install vial@vial --scope project`.
-- **Pi**: inside the project, `pi install --local git:github.com/ajsait/vial@v1.4.0`.
+- **Pi**: inside the project, `pi install --local git:github.com/itsavial/vial@v1.4.0`.
 - **Codex** has no per-project install; Vial is on in every Codex project once its block is in `~/.codex/AGENTS.md`.
 
-A per-project install writes the project's own agent settings (`.claude/settings.json`, `.pi/settings.json`); if you commit them, everyone working on the project gets Vial too. To remove it, run inside the project `claude plugin uninstall vial@vial --scope project` or `pi remove --local git:github.com/ajsait/vial`. Per-project installs are not tested yet.
+A per-project install writes the project's own agent settings (`.claude/settings.json`, `.pi/settings.json`); if you commit them, everyone working on the project gets Vial too. To remove it, run inside the project `claude plugin uninstall vial@vial --scope project` or `pi remove --local git:github.com/itsavial/vial`. Per-project installs are not tested yet.
 
 ## 9. Remove
 
@@ -152,7 +152,7 @@ A per-project install writes the project's own agent settings (`.claude/settings
 
 | Claude Code | Codex | Pi |
 |---|---|---|
-| `claude plugin uninstall vial@vial` and `claude plugin marketplace remove vial` | `codex plugin remove vial@vial` and `codex plugin marketplace remove vial` | `pi remove git:github.com/ajsait/vial` |
+| `claude plugin uninstall vial@vial` and `claude plugin marketplace remove vial` | `codex plugin remove vial@vial` and `codex plugin marketplace remove vial` | `pi remove git:github.com/itsavial/vial` |
 
 For a per-project install, use the commands in section 8.
 

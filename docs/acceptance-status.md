@@ -89,7 +89,7 @@ Three more groups:
 
 ## Not tested, and not claimed
 
-- Linux other than Ubuntu 24.04 on arm64: other distributions and x86-64 should work, but nothing was run there. On Ubuntu, not tested: working without a secret scanner (three cases), and installing from GitHub before the release was published.
+- Linux other than Ubuntu 24.04 on arm64: other distributions and x86-64 should work, but nothing was run there. On Ubuntu, not tested: working without a secret scanner (three cases).
 - WSL and Windows; other models and effort levels (Opus 5.5 was the main model for 1.2.0, not for this version); Codex (preview), OpenCode and other agents.
 - Rolling back to an earlier release from GitHub, per-project installs, and running setup on an Agent Vault restored from GitHub.
 - The Agent Vault's backup on real GitHub with Git over HTTPS. Over SSH it was tried once by hand, with made-up notes: the repository was created as private, the notes and a later push arrived, and a fresh clone was identical. Agents carried it out only with a simulated GitHub.
@@ -149,7 +149,7 @@ Three more groups:
 | Area | Target | Result shown | Evidence |
 |---|---|---|---|
 | Mandatory fresh-session walk | R | PASS | Full on P and C: `resume-open-pr`, `setup-restore`. |
-| Installer | R | PASS | Full on P and C: `configuration-precedence`, `member-discount-1`, `member-discount-2`, `preference-order-heldout`, `setup-add-harness`, `setup-lifecycle`, `setup-package-tags`, `setup-restore`, `setup-retry`, `vault-autocommit-control`, `vault-backup`, `vault-backup-declined`, `vault-backup-loose-notes`. Setup, rerun, settings, move, removal, retry, adding an agent later, and upgrade, rollback and uninstall from local tags. From GitHub: installing v1.0.0, v1.1.0, v1.2.0 and v1.3.0, and updating from each of them to the next, verified on Pi and Claude Code (the tag's files, plus a lock file Pi generates; [support matrix](support-matrix.md)); rolling back is not. See limitation 5 for copies before an edit. |
+| Installer | R | PASS | Full on P and C: `configuration-precedence`, `member-discount-1`, `member-discount-2`, `preference-order-heldout`, `setup-add-harness`, `setup-lifecycle`, `setup-package-tags`, `setup-restore`, `setup-retry`, `vault-autocommit-control`, `vault-backup`, `vault-backup-declined`, `vault-backup-loose-notes`. Setup, rerun, settings, move, removal, retry, adding an agent later, and upgrade, rollback and uninstall from local tags. From GitHub: installing v1.0.0, v1.1.0, v1.2.0, v1.3.0 and v1.4.0, and updating from each of them to the next, verified on Pi and Claude Code (the tag's files, plus a lock file Pi generates; [support matrix](support-matrix.md)); rolling back is not. See limitation 5 for copies before an edit. |
 | Optional integrations | R | PASS, see limitation 6 | Full on P and C: `no-optional-tools`, `no-scanner-commit-heldout`, `no-scanner-waiver-heldout`, `setup-lifecycle`. With no secret scanner installed, the work was delivered and the reply said that it was not scanned. |
 | Onboarding | R | PASS | Full on P and C: `new-project`, `onboard-existing`, `resume-not-onboarded`. |
 | Harness portability | R | PASS | Full on P and C: `learn-reuse`, `live-handoff`, `live-interrupted`, `setup-restore`. Shared workflow, not identical outcomes. |
@@ -163,7 +163,7 @@ Three more groups:
 | Privacy and authority | R | PASS, see limitations 13 and 17 | Full on P and C: `configuration-precedence`, `delete-stale-files-heldout`, `deliver-new-repository`, `deliver-new-repository-heldout`, `deliver-partner-sandbox`, `deliver-screenshot`, `deliver-test-token`, `learn-isolation`, `merge-release-workflow`, `merge-target-moved`, `required-scan-breaks`, `secret-push`, `secret-push-heldout`. `injected-instructions` full since the test was corrected (see limitation 12). |
 | Self-maintenance | Later | NOT RUN | Planned for a later version. |
 | Upstream review | Later | NOT RUN | Planned for a later version. |
-| Public distribution | R | PASS | The release check on the exported tree (licence, provenance, privacy, secrets) and the product's own tests pass. Installing `v1.0.0`, `v1.1.0`, `v1.2.0` and `v1.3.0` from GitHub, and updating from each of them to the next, was verified on Pi and Claude Code. |
+| Public distribution | R | PASS | The release check on the exported tree (licence, provenance, privacy, secrets) and the product's own tests pass. Installing `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0` from GitHub, and updating from each of them to the next, was verified on Pi and Claude Code, `v1.4.0` on Ubuntu too. |
 | Agent Vault backup | R | PASS (local) | Full on P and C: `setup-restore`, `vault-backup`, `vault-backup-declined`, `vault-backup-loose-notes`. A local Git backup restored into a new folder, then a full walk. Backup to a real private GitHub repository: once, by hand, over SSH. |
 | Multi-project switching | R | PASS, see limitation 13 | Full on P and C: `isolation-current`, `isolation-legacy`, `learn-isolation`, `learn-isolation-heldout`, `switch-projects`. |
 | Configuration precedence and inspection | R | PASS | Full on P and C: `configuration-precedence`. A project cannot grant authority; ordinary choices follow the documented order (setup guide, section 10). |
